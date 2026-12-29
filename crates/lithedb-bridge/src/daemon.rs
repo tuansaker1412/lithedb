@@ -686,7 +686,7 @@ fn run_command(
         "delete-connection" => {
             let cid = arg_str(a, 0)?;
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_delete_connection(&mut *guard, cid)
+            handle_delete_connection(&mut guard, cid)
         }
         "connect-connection" => {
             let cid = arg_str(a, 0)?.to_string();
@@ -703,44 +703,44 @@ fn run_command(
             let cid = arg_str(a, 0)?;
             cancel_reg.cancel(cid);
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_disconnect(&mut *guard, cid)
+            handle_disconnect(&mut guard, cid)
         }
         "list-schema" => {
             let cid = arg_str(a, 0)?;
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_list_schema(&mut *guard, cid)
+            handle_list_schema(&mut guard, cid)
         }
         "execute-query" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_execute_query(&mut *guard, a)
+            handle_execute_query(&mut guard, a)
         }
         "fetch-table" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_fetch_table(&mut *guard, a)
+            handle_fetch_table(&mut guard, a)
         }
         "table-structure" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_table_structure(&mut *guard, a)
+            handle_table_structure(&mut guard, a)
         }
         "insert-row" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_insert_row(&mut *guard, a)
+            handle_insert_row(&mut guard, a)
         }
         "update-row" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_update_row(&mut *guard, a)
+            handle_update_row(&mut guard, a)
         }
         "delete-row" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_delete_row(&mut *guard, a)
+            handle_delete_row(&mut guard, a)
         }
         "create-database" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_create_database(&mut *guard, a)
+            handle_create_database(&mut guard, a)
         }
         "drop-database" => {
             let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_drop_database(&mut *guard, a)
+            handle_drop_database(&mut guard, a)
         }
         "exit" => unreachable!("exit handled before run_command"),
         other => Err(format!("unknown command: {other}")),

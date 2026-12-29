@@ -189,15 +189,15 @@ See `lithedb-docs/docs/SECURITY_NOTES.md` for the exact format and compatibility
 
 ```bash
 cargo check -p lithedb-bridge
-cargo test
+cargo test -p lithedb-core -p lithedb-bridge --locked
 cargo fmt
 cargo clippy -p lithedb-core -p lithedb-bridge --all-targets -- -D warnings
 ```
 
-Ignored integration tests require live database instances and DSN environment variables:
+The ignored PostgreSQL integration test requires a live server, plus `TEST_PG_USER` and `TEST_PG_DB` (optional: `TEST_PG_HOST`, `TEST_PG_PORT`, `TEST_PG_PASS`):
 
 ```bash
-cargo test -- --ignored
+cargo test -p lithedb-core --locked --test db_postgres_value -- --ignored
 ```
 
 ## Contributing

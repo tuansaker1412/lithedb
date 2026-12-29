@@ -1,96 +1,128 @@
 # Repository Guidelines
 
-This document provides guidance for contributors and AI agents working on the `lithedb` project—a native Linux database client built with Rust, GTK4, and libadwaita.
+Guidance for contributors and AI agents working on `lithedb`, a cross-platform desktop database client (PostgreSQL, MySQL, SQLite) with a Qt 6 Widgets frontend and a shared Rust core.
+
+## Read First
+
+- Read `lithedb-docs/docs/CODEBASE.md` before starting any task. It is the entry point to the other docs.
+- All plans, reports, and guides go in `lithedb-docs/docs/`. Only `README.md`, `CHANGELOG.md`, and this file live at the repo root.
+- `lithedb-docs/` is a separate git repository, ignored by this one. It may be missing from a fresh clone, and changes there are committed separately.
 
 ## Project Structure & Module Organization
 
 ```
-src/
-├── app.rs                    # Application bootstrap and GTK initialization
-├── main.rs                   # Entry point
-├── lib.rs                    # Library root
-├── state/
-│   └── app_state/            # Application state: mod, connections, lifecycle, data_ops
-├── ui/
-│   ├── window/               # Main window split into mod, events, query_tabs, data_tabs, crud, schema, dialogs
-│   ├── sidebar/
-│   │   ├── connection_panel/ # Connection panel: mod, render, tables, tree_utils
-│   │   └── schema_tree.rs    # Schema tree widget
-│   ├── editor/               # SQL editor tabs with syntax highlighting
-│   ├── grid/
-│   │   ├── result_grid/      # Result grid: mod, clipboard, row_menu, columns
-│   │   ├── structure_view.rs # Table structure view
-│   │   └── table_tab.rs      # Table/result tab container
-│   └── dialogs/              # Connection dialog and modals
-├── db/                       # Drivers split per engine: postgres/, mysql/, sqlite/ (mod + pool + value)
-└── config/                   # Connection storage and encryption
-tests/                        # Integration tests for database drivers
-packaging/flatpak/            # Flatpak manifest and metadata
-scripts/                      # Build automation scripts
+apps/lithedb-qt/              # Production frontend (Qt 6 Widgets, C++17)
+├── CMakeLists.txt            # Source list, install rules, CPack config
+├── src/
+│   ├── mainwindow.*          # Shell and composition root only
+│   ├── mainwindow/           # Action flow and bridge calls: chrome, connections, query, table, shared
+│   ├── components/           # Views: query/, sidebar/, table/
+│   ├── dialogs/              # About, preferences, shortcuts, create/drop database
+│   ├── models/               # Shared models, roles, and tab state
+│   ├── bridge_client.*       # Persistent IPC client for the bridge daemon
+│   ├── bridge_utils.*        # Bridge binary lookup
+│   └── theme.*               # Theme tokens (theme.cpp) and stylesheet (theme.qss)
+└── packaging/                # linux/, macos/, windows/
+crates/
+├── lithedb-core/             # Shared Rust core: config/, db/ (postgres, mysql, sqlite), state/
+└── lithedb-bridge/           # Bridge binary: daemon.rs (used by Qt), cli.rs + commands/ (one-shot CLI)
+src/                          # Legacy GTK4 frontend, with its own copy of config/db/state
+tests/                        # Integration tests for the legacy root crate
+packaging/                    # Legacy Flatpak and Arch assets (the Qt app still uses the SVG icon)
+scripts/                      # build-run-qt.sh for Qt; the other scripts are legacy GTK packaging
+.github/workflows/            # ci.yml and release.yml
 ```
+
+## Architecture Overview
+
+- **Flow:** Qt widgets → `BridgeClient` → `lithedb-bridge --daemon` → `lithedb-core` → database.
+- **IPC:** One JSON object per line over stdin/stdout. Responses are matched to requests by `id`. Never print anything else to stdout in the bridge; use stderr for diagnostics.
+- **Drivers:** Each engine implements the `DatabaseDriver` trait and is created through `DriverRegistry`. Database I/O is async, using `sqlx` on `tokio`.
+- **Sessions:** The daemon pools connected sessions and drops idle ones after 300 seconds by default.
+- **Results:** Query and table data are shown through `ResultTableModel`, not per-cell items.
+
+**Rules:**
+- New features go in the Qt path. Touch `src/` only for necessary compatibility fixes.
+- Shared logic belongs in `lithedb-core` and is exposed through `lithedb-bridge`. Do not reimplement it in C++.
+- Views go in `components/`, orchestration in `mainwindow/`, standalone dialogs in `dialogs/`. Do not add logic to `mainwindow.cpp`.
+- Never block the Qt UI thread on database work; use `BridgeClient` callbacks.
+- Do not break the parity IDs in `lithedb-docs/docs/PARITY_MATRIX.md` without updating that file.
 
 ## Build, Test, and Development Commands
 
+Prerequisites per OS are in `lithedb-docs/docs/BUILD.md`.
+
+Always pass `-p` to Cargo. Without it, `cargo build`, `cargo run`, and `cargo test` at the repo root target the legacy GTK crate and need the GTK4 libraries.
+
 **Build and run locally:**
 ```bash
-cargo build          # Compile the project
-cargo run            # Build and launch the application
-cargo check          # Fast syntax/type checking without codegen
+./scripts/build-run-qt.sh     # Build the bridge and Qt app, then launch
 ```
 
-**Testing:**
+**Build step by step:**
 ```bash
-cargo test                                    # Run unit tests
-cargo test -- --ignored                       # Run ignored integration tests (requires live DB)
-cargo test db_postgres -- --ignored           # Run specific database tests
+cargo build -p lithedb-bridge --locked
+cmake -S apps/lithedb-qt -B apps/lithedb-qt/build -G Ninja
+cmake --build apps/lithedb-qt/build
+LITHEDB_BRIDGE_BIN=$PWD/target/debug/lithedb-bridge ./apps/lithedb-qt/build/LitheDB
 ```
 
-**Flatpak packaging:**
+**Format, lint, and test:**
 ```bash
-./scripts/build-flatpak.sh                    # Build and install Flatpak package
-flatpak run io.github.tuansaker1412.LitheDB         # Run the installed Flatpak
+cargo fmt --all -- --check
+cargo clippy -p lithedb-core -p lithedb-bridge --all-targets -- -D warnings
+cargo test -p lithedb-core -p lithedb-bridge --locked
 ```
 
-**Linting and formatting:**
-```bash
-cargo fmt            # Format code with rustfmt
-cargo clippy         # Run Clippy linter for best practices
-```
+CI runs the format check, the bridge check, these tests, and Qt builds on Linux, Windows, and macOS. It does not run Clippy, so run it locally.
+
+**Packaging:** Build the bridge with `--release` first, because CPack bundles `target/release/lithedb-bridge`. See `lithedb-docs/docs/QT_BUILD_AND_PACKAGING.md`.
+
+**Environment variables:**
+
+| Variable | Purpose |
+| --- | --- |
+| `LITHEDB_BRIDGE_BIN` | Path to the bridge binary |
+| `LITHEDB_POOL_IDLE_SECS` | Idle session timeout; `0` disables eviction |
+| `LITHEDB_MAX_QUERY_ROWS` | Query row limit; overrides `settings.json` (default 1000) |
 
 ## Coding Style & Naming Conventions
 
-- **Indentation:** 4 spaces (Rust standard)
-- **Naming:**
-  - `snake_case` for functions, variables, modules, and files
-  - `PascalCase` for types, structs, enums, and traits
-  - `SCREAMING_SNAKE_CASE` for constants
-- **Imports:** Group by `std`, external crates, then local modules; use `use crate::` for internal imports
-- **Error handling:** Use `Result<T, E>` and `?` operator; avoid unwrap in production code paths
-- **Async:** Use `tokio` runtime; database operations are async with `sqlx`
-- **UI code:** Follow GTK4/libadwaita patterns; use builder pattern for widget construction
-- **No inline comments** unless explaining non-obvious logic
-- **No copyright headers** unless explicitly requested
+**General:**
+- 4-space indentation
+- No inline comments unless explaining non-obvious logic
+- No copyright headers unless explicitly requested
+
+**Rust:**
+- `snake_case` for functions, variables, modules, and files; `PascalCase` for types and traits; `SCREAMING_SNAKE_CASE` for constants
+- Group imports by `std`, external crates, then local modules
+- Return `Result` and use `?`; avoid `unwrap` in production code paths
+
+**C++/Qt:**
+- `PascalCase` for classes, `snake_case` for files and methods, trailing underscore for members (`process_`)
+- Give widgets a Qt parent so ownership is clear
+- Add each new source file to `CMakeLists.txt`
+- Take colors from the theme tokens instead of hardcoding them, and check both light and dark themes
+- Set accessible names on interactive widgets
 
 ## Testing Guidelines
 
-- **Framework:** Built-in Rust test framework with `#[test]` and `#[tokio::test]`
-- **Integration tests:** Located in `tests/` directory; database tests are marked `#[ignore]` and require live database instances
-- **Test naming:** Use descriptive `snake_case` names ending in `_test` (e.g., `postgres_smoke_test`)
-- **Running ignored tests:** Requires environment variables for database connections (e.g., `TEST_PG_DSN`)
-- **Coverage:** Focus on database driver logic and configuration handling; UI tests are not currently implemented
+- **Unit tests:** Keep them beside the code in `lithedb-core` and `lithedb-bridge`, using `#[test]` or `#[tokio::test]`.
+- **Integration tests:** Put new ones in `crates/lithedb-core/tests/`. The root `tests/` directory covers only the legacy crate.
+- **Live databases:** Mark these tests `#[ignore]` and read connection details from environment variables.
+- **Naming:** Use descriptive `snake_case` names ending in `_test`.
+- **UI:** There are no automated Qt tests. Run the app and follow the smoke test in `lithedb-docs/docs/VERIFY_CHECKLIST.md`.
+
+PostgreSQL value decoding test (needs a live server):
+```bash
+TEST_PG_HOST=localhost TEST_PG_PORT=5432 TEST_PG_USER=user TEST_PG_PASS=pass TEST_PG_DB=db \
+  cargo test -p lithedb-core --test db_postgres_value -- --ignored
+```
 
 ## Commit & Pull Request Guidelines
 
-**Commit message format:**
-```
-<type>: <brief description>
+**Commit message format:** `<type>: <brief description>`
 
-Examples from history:
-- update: README md
-- init: phase mvp
-```
-
-**Commit types:**
 - `init:` — Initial implementation or new feature
 - `update:` — Modifications to existing code
 - `fix:` — Bug fixes
@@ -98,33 +130,23 @@ Examples from history:
 - `refactor:` — Code restructuring without behavior change
 
 **Pull request requirements:**
-- Provide a clear description of changes and motivation
-- Reference related issues if applicable
-- Ensure `cargo build` and `cargo test` pass
-- Run `cargo fmt` and `cargo clippy` before submitting
-- For UI changes, include screenshots or describe visual impact
+- Describe the changes and motivation, and reference related issues
+- Pass the format, lint, and test commands above, and build the Qt app
+- Include screenshots or describe the visual impact for UI changes
+- Update `README.md` and the related docs when user-facing behavior or the release flow changes
+
+**Releases:** Pushing a `v*` tag builds and publishes a GitHub Release. Before tagging, keep the version in sync across the three `Cargo.toml` files, `Cargo.lock`, `apps/lithedb-qt/CMakeLists.txt`, both `PKGBUILD` files, `README.md`, and `CHANGELOG.md`.
 
 ## Security & Configuration Tips
 
-- **Credentials:** Never commit passwords or API keys; use keyring or encrypted storage
-- **Connection storage:** Passwords are stored via system keyring (primary) or AES-GCM encrypted fallback
-- **Config location:** `~/.config/lithedb/connections.json`
-- **Logging:** Use `log` crate macros (`info!`, `warn!`, `error!`); initialize with `env_logger`
-- **Dependencies:** Pin versions in `Cargo.toml`; audit with `cargo audit` periodically
-
-## Architecture Overview
-
-- **UI layer:** GTK4 widgets with libadwaita styling; async UI updates via GTK main loop
-- **State management:** Centralized `AppState` with `Arc<Mutex<>>` for thread-safe access
-- **Database abstraction:** Trait-based driver system with `sqlx` for connection pooling
-- **Async runtime:** Tokio for database I/O; GTK main loop for UI events
-- **Security:** Keyring integration with encrypted fallback; no plaintext password storage
+- **Credentials:** Never commit, log, or store passwords in plaintext.
+- **Password storage:** The system keyring is primary, with an AES-256-GCM encrypted fallback. See `lithedb-docs/docs/SECURITY_NOTES.md`.
+- **Config location:** `connections.json` and `settings.json` are in the platform config directory (`~/.config/lithedb/` on Linux).
+- **Dependencies:** Prefer crates already in the workspace, and commit `Cargo.lock` changes.
 
 ## Agent-Specific Instructions
 
-- **Read before modifying:** Check existing patterns in the relevant module before adding new code
-- **Match project style:** Follow existing indentation, naming, and error handling patterns
-- **UI changes:** Test with `cargo run` to verify GTK4/libadwaita rendering
-- **Database code:** Mark integration tests with `#[ignore]` if they require external services
-- **Dependencies:** Prefer existing crates in `Cargo.toml` over adding new ones
-- **Documentation:** Update README.md if adding user-facing features or changing build process
+- Read the relevant module and match its patterns before editing.
+- Keep changes within the task's scope; avoid unrelated refactoring.
+- When adding a bridge command for Qt, add it to `daemon.rs`; the CLI in `cli.rs` and `commands/` is dispatched separately.
+- Report any check you could not run, such as live-database tests or UI verification.
