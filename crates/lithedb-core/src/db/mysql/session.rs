@@ -114,31 +114,25 @@ pub(super) async fn run_statement(
     stop: Option<Option<&dyn QueryCanceller>>,
 ) -> Result<QueryResult, QueryError> {
     conn.clear_cached_statements().await?;
-    // Statements such as START TRANSACTION cannot be prepared. The server rejects them
-    // before running anything, so sending them as plain text does not run them twice.
-    let (columns, plain_text) = match (&mut *conn).prepare(sql).await {
-        Ok(statement) => (
-            statement
-                .columns()
-                .iter()
-                .map(|c| c.name().to_string())
-                .collect(),
-            false,
-        ),
+    let columns = match (&mut *conn).prepare(sql).await {
+        Ok(statement) => statement
+            .columns()
+            .iter()
+            .map(|c| c.name().to_string())
+            .collect(),
+        // Statements such as START TRANSACTION cannot be prepared, only sent as text.
         Err(sqlx::Error::Database(error))
             if error
                 .try_downcast_ref::<MySqlDatabaseError>()
                 .is_some_and(|e| e.number() == ER_UNSUPPORTED_PS) =>
         {
-            (Vec::new(), true)
+            Vec::new()
         }
         Err(error) => return Err(error.into()),
     };
-    let stream = if plain_text {
-        (&mut *conn).fetch_many(sql)
-    } else {
-        (&mut *conn).fetch_many(sqlx::query(sql))
-    };
+    // Sent as plain text, the server returns every type as text, including types that sqlx
+    // cannot decode. Preparing never runs the statement, so it still runs only once.
+    let stream = (&mut *conn).fetch_many(sql);
     Ok(collect_rows!(
         stream,
         columns,

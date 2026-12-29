@@ -1,49 +1,34 @@
 use super::*;
 
+use sqlx::ValueRef;
+
 impl SqliteDriver {
+    /// SQLite stores any type in any column, so the type of the value decides, not the
+    /// declared type of the column.
     pub(super) fn value_to_string(
         row: &sqlx::sqlite::SqliteRow,
         idx: usize,
-        type_name: &str,
+        declared_type: &str,
     ) -> Option<String> {
-        let upper = type_name.to_ascii_uppercase();
-        match upper.as_str() {
-            "INTEGER" | "INT" | "INT8" | "BIGINT" => row
-                .try_get::<Option<i64>, _>(idx)
-                .ok()
-                .flatten()
-                .map(|v| v.to_string()),
-            "REAL" | "FLOAT" | "DOUBLE" => row
-                .try_get::<Option<f64>, _>(idx)
-                .ok()
-                .flatten()
-                .map(|v| v.to_string()),
-            "BOOLEAN" => row
-                .try_get::<Option<bool>, _>(idx)
-                .ok()
-                .flatten()
-                .map(|v| v.to_string()),
-            "BLOB" => row
-                .try_get::<Option<Vec<u8>>, _>(idx)
-                .ok()
-                .flatten()
-                .map(|v| format!("0x{}", hex::encode(v))),
-            _ => row
-                .try_get::<Option<String>, _>(idx)
-                .ok()
-                .flatten()
-                .or_else(|| {
-                    row.try_get::<Option<i64>, _>(idx)
-                        .ok()
-                        .flatten()
-                        .map(|v| v.to_string())
-                })
-                .or_else(|| {
-                    row.try_get::<Option<f64>, _>(idx)
-                        .ok()
-                        .flatten()
-                        .map(|v| v.to_string())
-                }),
+        let value = row.try_get_raw(idx).ok()?;
+        if value.is_null() {
+            return None;
         }
+        let stored_type = value.type_info().name().to_string();
+        let text = match stored_type.as_str() {
+            "INTEGER" => row.try_get_unchecked::<i64, _>(idx).map(|v| {
+                if declared_type.eq_ignore_ascii_case("BOOLEAN") {
+                    (v != 0).to_string()
+                } else {
+                    v.to_string()
+                }
+            }),
+            "REAL" => row.try_get_unchecked::<f64, _>(idx).map(|v| v.to_string()),
+            "BLOB" => row
+                .try_get_unchecked::<Vec<u8>, _>(idx)
+                .map(|v| format!("0x{}", hex::encode(v))),
+            _ => row.try_get_unchecked::<String, _>(idx),
+        };
+        Some(text.unwrap_or_else(|error| format!("<unreadable value: {error}>")))
     }
 }

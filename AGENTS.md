@@ -40,6 +40,7 @@ scripts/                      # build-run-qt.sh for Qt; the other scripts are le
 - **Drivers:** Each engine implements the `DatabaseDriver` trait and is created through `DriverRegistry`. Database I/O is async, using `sqlx` on `tokio`.
 - **Pools:** `pool.rs` keeps one driver per connection and database for schema and table commands, and drops idle ones after 300 seconds by default. Never hold its lock during database I/O.
 - **SQL tabs:** `sessions.rs` gives each tab a dedicated `QuerySession` that lives until the tab closes. `cancel-query` stops the statement on the server.
+- **Values:** PostgreSQL and MySQL results use the text protocol, so the server formats every type. Do not decode result values by type.
 - **SQL text:** `sql_text.rs` splits and formats SQL per engine. The editor asks the bridge (`split-sql`, `format-sql`) instead of parsing statements in C++.
 - **Statements run once:** Never retry user SQL automatically, and never ignore a failed database switch.
 - **Results:** Query and table data are shown through `ResultTableModel`, not per-cell items.

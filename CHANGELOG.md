@@ -22,11 +22,15 @@ The format is intentionally lightweight and release-oriented.
 - Upgraded `sqlx` to 0.8.6, which removes the warning about future Rust versions
 - MySQL binary values that contain readable text are shown as text in query results, other binary values stay in hex
 - `Ctrl+F` finds text while the SQL editor has focus, and still focuses the sidebar filter elsewhere
+- PostgreSQL query results use the server's own text format, like the table view
 
 ### Fixed
 
 - A failing SQL statement was sent to the server a second time
 - MySQL `TIME` values that are negative or longer than 24 hours were wrong or stopped the query
+- Query results showed NULL for many types that had a value, such as MySQL `DECIMAL`, `TIMESTAMP`, and `JSON`, and PostgreSQL arrays and enums
+- PostgreSQL dates such as `infinity` in a query result could crash the bridge
+- PostgreSQL `money` was shown 100 times too large
 - SQL could run on the wrong database when switching databases failed
 - One slow query blocked every other tab and connection
 - Possible crash when closing a tab while its query or table was still loading

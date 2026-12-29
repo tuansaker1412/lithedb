@@ -168,7 +168,9 @@ pub(super) async fn run_statement(
         .iter()
         .map(|c| c.name().to_string())
         .collect();
-    let stream = (&mut *conn).fetch_many(sqlx::query(sql));
+    // Sent as plain text, the server returns every type as text, including types that sqlx
+    // cannot decode and dates that would make it panic.
+    let stream = (&mut *conn).fetch_many(sql);
     Ok(collect_rows!(
         stream,
         columns,

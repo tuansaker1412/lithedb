@@ -211,3 +211,41 @@ async fn postgres_shows_plain_numerics_test() {
     );
     assert_eq!(scalar(s, "SELECT 1e-12::numeric").await, "0.000000000001");
 }
+
+#[tokio::test]
+#[ignore]
+async fn postgres_results_match_table_view_for_every_type_test() {
+    let driver = connect(&config()).await;
+    let run = |sql: &'static str| {
+        let driver = driver.clone();
+        async move { driver.execute_query(sql).await.expect(sql) }
+    };
+    run("DROP TABLE IF EXISTS lithedb_types_test").await;
+    run("DROP TYPE IF EXISTS lithedb_mood_test").await;
+    run("CREATE TYPE lithedb_mood_test AS ENUM ('ok', 'sad')").await;
+    run("CREATE TABLE lithedb_types_test AS SELECT \
+         1::int2 a, 2::int8 b, 1.5::float4 c, 'Infinity'::float8 d, 1.50::numeric e, 'NaN'::numeric f, \
+         true g, 'é'::text h, 'xyz'::char(3) i, 'infinity'::date j, '-infinity'::timestamp k, \
+         '300000-01-01'::date l, '2024-02-29 01:02:03.4+07'::timestamptz m, '24:00'::time n, \
+         '12:00+07'::timetz o, '1 mon -2 days'::interval p, gen_random_uuid() q, '{\"a\": 1}'::json r, \
+         '{\"a\": [1]}'::jsonb s, '\\xdead'::bytea t, '10.0.0.0/8'::inet u, '{1,NULL}'::int[] v, \
+         '101'::varbit w, 12.34::money x, '<a/>'::xml y, '(1,2)'::point z, '[1,5)'::int4range aa, \
+         42::oid ab, 'sad'::lithedb_mood_test ac, 'a b'::tsvector ad")
+    .await;
+    // Casting to text, as the table view does, trims char padding and adds /32 to single
+    // addresses, so the sample values avoid both.
+    let view = driver
+        .fetch_table_data("lithedb_types_test", 0, 10, None)
+        .await
+        .expect("table view");
+    let query = run("SELECT * FROM lithedb_types_test").await;
+    assert_eq!(query.columns, view.columns);
+    for (index, column) in query.columns.iter().enumerate() {
+        assert!(query.rows[0][index].is_some(), "{column} is shown as NULL");
+        assert_eq!(query.rows[0][index], view.rows[0][index], "{column}");
+    }
+    let null = run("SELECT NULL::int[], ''").await;
+    assert_eq!(null.rows[0], [None, Some(String::new())]);
+    run("DROP TABLE lithedb_types_test").await;
+    run("DROP TYPE lithedb_mood_test").await;
+}

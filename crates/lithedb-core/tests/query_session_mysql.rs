@@ -258,3 +258,51 @@ async fn mysql_reads_catalog_and_text_test() {
         .await
         .expect("drop");
 }
+
+#[tokio::test]
+#[ignore]
+async fn mysql_shows_every_type_test() {
+    let driver = connect(&config()).await;
+    let run = |sql: &'static str| {
+        let driver = driver.clone();
+        async move { driver.execute_query(sql).await.expect(sql) }
+    };
+    run("DROP TABLE IF EXISTS lithedb_types_test").await;
+    run(
+        "CREATE TABLE lithedb_types_test (a DECIMAL(20,5), b TIMESTAMP NULL, c JSON, d YEAR, \
+         e BIT(9), f POINT, g BIGINT UNSIGNED, h TINYINT(1), i ENUM('x','y'), j SET('p','q'), \
+         k TIME, l DATETIME(3), m DOUBLE, n LONGTEXT, o DATE)",
+    )
+    .await;
+    run(
+        "INSERT INTO lithedb_types_test VALUES (1.5, '2024-02-29 01:02:03', '{\"a\": 1}', 2024, \
+         b'101', POINT(1, 2), 18446744073709551615, 1, 'y', 'p,q', '-12:34:56', \
+         '2024-02-29 01:02:03.456', 2.25, '😀', '2024-02-29')",
+    )
+    .await;
+    let row = run("SELECT * FROM lithedb_types_test").await.rows.remove(0);
+    let row: Vec<&str> = row.iter().map(|v| v.as_deref().unwrap_or("NULL")).collect();
+    assert_eq!(
+        row,
+        [
+            "1.50000",
+            "2024-02-29 01:02:03",
+            "{\"a\": 1}",
+            "2024",
+            "0x5",
+            "0x000000000101000000000000000000f03f0000000000000040",
+            "18446744073709551615",
+            "1",
+            "y",
+            "p,q",
+            "-12:34:56",
+            "2024-02-29 01:02:03.456",
+            "2.25",
+            "😀",
+            "2024-02-29",
+        ]
+    );
+    let null = run("SELECT CAST(NULL AS JSON), ''").await;
+    assert_eq!(null.rows[0], [None, Some(String::new())]);
+    run("DROP TABLE lithedb_types_test").await;
+}

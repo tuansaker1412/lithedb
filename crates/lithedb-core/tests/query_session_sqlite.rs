@@ -155,3 +155,30 @@ async fn sqlite_manual_commit_test() {
     let columns = driver.list_all_columns("main").await.expect("columns");
     assert_eq!(columns, [("t".to_string(), "id".to_string())]);
 }
+
+#[tokio::test]
+async fn sqlite_shows_values_that_differ_from_the_column_type_test() {
+    let db = TempDb::new("types");
+    let driver = connect(&db.config()).await;
+    let result = driver
+        .execute_query(
+            "CREATE TABLE t (a INTEGER, b REAL, c, d DATE, e BOOLEAN); \
+             INSERT INTO t VALUES ('text', x'00ff', 1.5, 20240229, 1); \
+             SELECT *, NULL, x'41' FROM t",
+        )
+        .await
+        .expect("select");
+    let row: Vec<_> = result.rows[0].iter().map(|v| v.as_deref()).collect();
+    assert_eq!(
+        row,
+        [
+            Some("text"),
+            Some("0x00ff"),
+            Some("1.5"),
+            Some("20240229"),
+            Some("true"),
+            None,
+            Some("0x41")
+        ]
+    );
+}
