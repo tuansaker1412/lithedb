@@ -12,6 +12,11 @@ pub(super) use super::driver::{
 pub(super) use super::session::{QueryError, QuerySession};
 pub(super) use crate::config::settings;
 
+use super::catalog::{CompletionColumn, DbObject, ObjectGroup, SchemaInfo, TableRef};
+use super::ddl::{self, quote_table, SchemaChange};
+use crate::config::connection::DriverType;
+
+mod catalog;
 mod pool;
 mod session;
 mod value;
@@ -108,67 +113,43 @@ impl DatabaseDriver for PostgresDriver {
             .collect())
     }
 
-    async fn list_columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
-        let pool = self.get_pool().await?;
-        let rows = sqlx::query(
-            r#"
-            SELECT
-                c.column_name,
-                pg_catalog.format_type(att.atttypid, att.atttypmod) AS full_type,
-                (c.is_nullable = 'YES') AS nullable,
-                EXISTS (
-                    SELECT 1
-                    FROM pg_constraint con
-                    WHERE con.contype = 'p'
-                      AND con.conrelid = rel.oid
-                      AND att.attnum = ANY(con.conkey)
-                ) AS is_primary_key,
-                (c.is_identity = 'YES' OR c.column_default LIKE 'nextval(%') AS auto_increment
-            FROM information_schema.columns c
-            JOIN pg_namespace nsp ON nsp.nspname = c.table_schema
-            JOIN pg_class rel ON rel.relname = c.table_name AND rel.relnamespace = nsp.oid
-            JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attname = c.column_name
-            WHERE c.table_catalog=$1 AND c.table_schema='public' AND c.table_name=$2
-            ORDER BY c.ordinal_position
-            "#,
-        )
-        .bind(database)
-        .bind(table)
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| e.to_string())?;
-
-        Ok(rows
-            .iter()
-            .map(|r| ColumnInfo {
-                name: r.try_get::<String, _>(0).unwrap_or_default(),
-                data_type: r.try_get::<String, _>(1).unwrap_or_default(),
-                nullable: r.try_get::<bool, _>(2).unwrap_or(false),
-                is_primary_key: r.try_get::<bool, _>(3).unwrap_or(false),
-                auto_increment: r.try_get::<bool, _>(4).unwrap_or(false),
-            })
-            .collect())
+    async fn list_schemas(&self) -> Result<Vec<SchemaInfo>, String> {
+        self.catalog_schemas().await
     }
 
-    async fn list_all_columns(&self, _database: &str) -> Result<Vec<(String, String)>, String> {
-        let pool = self.get_pool().await?;
-        let rows = sqlx::query(
-            "SELECT table_name::text, column_name::text FROM information_schema.columns \
-             WHERE table_schema = 'public' ORDER BY table_name, ordinal_position LIMIT 50000",
-        )
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(rows
-            .iter()
-            .filter_map(|r| Some((r.try_get(0).ok()?, r.try_get(1).ok()?)))
-            .collect())
+    async fn list_objects(
+        &self,
+        _database: &str,
+        schema: &str,
+        group: ObjectGroup,
+    ) -> Result<Vec<DbObject>, String> {
+        self.catalog_objects(schema, group).await
+    }
+
+    async fn object_ddl(&self, object: &DbObject) -> Result<String, String> {
+        self.catalog_ddl(object).await
+    }
+
+    async fn plan_change(&self, change: &SchemaChange) -> Result<Vec<String>, String> {
+        ddl::plan(&DriverType::PostgreSQL, change, None)
+    }
+
+    async fn list_columns(
+        &self,
+        _database: &str,
+        table: &TableRef,
+    ) -> Result<Vec<ColumnInfo>, String> {
+        self.catalog_columns(table).await
+    }
+
+    async fn list_all_columns(&self, _database: &str) -> Result<Vec<CompletionColumn>, String> {
+        self.catalog_completions().await
     }
 
     async fn list_foreign_keys(
         &self,
         database: &str,
-        table: &str,
+        table: &TableRef,
     ) -> Result<Vec<ForeignKeyInfo>, String> {
         let _ = database;
         let pool = self.get_pool().await?;
@@ -177,6 +158,7 @@ impl DatabaseDriver for PostgresDriver {
             SELECT
                 con.conname AS name,
                 att.attname AS column_name,
+                ref_nsp.nspname AS referenced_schema,
                 ref_rel.relname AS referenced_table,
                 ref_att.attname AS referenced_column
             FROM pg_constraint con
@@ -185,15 +167,17 @@ impl DatabaseDriver for PostgresDriver {
             JOIN unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
             JOIN pg_attribute att ON att.attrelid = rel.oid AND att.attnum = k.attnum
             JOIN pg_class ref_rel ON ref_rel.oid = con.confrelid
+            JOIN pg_namespace ref_nsp ON ref_nsp.oid = ref_rel.relnamespace
             JOIN unnest(con.confkey) WITH ORDINALITY AS fk(attnum, ord) ON fk.ord = k.ord
             JOIN pg_attribute ref_att ON ref_att.attrelid = ref_rel.oid AND ref_att.attnum = fk.attnum
             WHERE con.contype = 'f'
-              AND nsp.nspname = 'public'
-              AND rel.relname = $1
+              AND nsp.nspname = $1
+              AND rel.relname = $2
             ORDER BY con.conname, k.ord
             "#,
         )
-        .bind(table)
+        .bind(Self::schema_name(&table.schema))
+        .bind(&table.name)
         .fetch_all(&pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -203,13 +187,18 @@ impl DatabaseDriver for PostgresDriver {
             .map(|r| ForeignKeyInfo {
                 name: r.try_get::<String, _>(0).unwrap_or_default(),
                 column: r.try_get::<String, _>(1).unwrap_or_default(),
-                referenced_table: r.try_get::<String, _>(2).unwrap_or_default(),
-                referenced_column: r.try_get::<String, _>(3).unwrap_or_default(),
+                referenced_schema: r.try_get::<String, _>(2).unwrap_or_default(),
+                referenced_table: r.try_get::<String, _>(3).unwrap_or_default(),
+                referenced_column: r.try_get::<String, _>(4).unwrap_or_default(),
             })
             .collect())
     }
 
-    async fn list_indexes(&self, database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
+    async fn list_indexes(
+        &self,
+        database: &str,
+        table: &TableRef,
+    ) -> Result<Vec<IndexInfo>, String> {
         let _ = database;
         let pool = self.get_pool().await?;
         let rows = sqlx::query(
@@ -218,20 +207,23 @@ impl DatabaseDriver for PostgresDriver {
                 ic.relname AS name,
                 bool_or(ix.indisunique) AS is_unique,
                 bool_or(ix.indisprimary) AS is_primary,
-                array_agg(att.attname ORDER BY k.ord) AS columns
+                array_agg(att.attname ORDER BY k.ord) AS columns,
+                EXISTS (SELECT 1 FROM pg_constraint con WHERE con.conindid = ic.oid
+                        AND con.contype IN ('p', 'u', 'x')) AS is_constraint
             FROM pg_index ix
             JOIN pg_class ic ON ic.oid = ix.indexrelid
             JOIN pg_class tc ON tc.oid = ix.indrelid
             JOIN pg_namespace nsp ON nsp.oid = tc.relnamespace
             JOIN unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord) ON TRUE
             JOIN pg_attribute att ON att.attrelid = tc.oid AND att.attnum = k.attnum
-            WHERE nsp.nspname = 'public'
-              AND tc.relname = $1
-            GROUP BY ic.relname
+            WHERE nsp.nspname = $1
+              AND tc.relname = $2
+            GROUP BY ic.relname, ic.oid
             ORDER BY ic.relname
             "#,
         )
-        .bind(table)
+        .bind(Self::schema_name(&table.schema))
+        .bind(&table.name)
         .fetch_all(&pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -243,6 +235,7 @@ impl DatabaseDriver for PostgresDriver {
                 unique: r.try_get::<bool, _>(1).unwrap_or(false),
                 primary: r.try_get::<bool, _>(2).unwrap_or(false),
                 columns: r.try_get::<Vec<String>, _>(3).unwrap_or_default(),
+                constraint: r.try_get::<bool, _>(4).unwrap_or(false),
             })
             .collect())
     }
@@ -271,12 +264,11 @@ impl DatabaseDriver for PostgresDriver {
 
     async fn fetch_table_data(
         &self,
-        table: &str,
+        table: &TableRef,
         offset: u64,
         limit: u64,
         order_by: Option<(&str, bool)>,
     ) -> Result<QueryResult, String> {
-        let pool = self.get_pool().await?;
         let order_clause = order_by
             .map(|(col, asc)| {
                 format!(
@@ -287,19 +279,11 @@ impl DatabaseDriver for PostgresDriver {
             })
             .unwrap_or_default();
 
-        let columns = sqlx::query(
-            "SELECT column_name FROM information_schema.columns \
-             WHERE table_schema = current_schema() AND table_name = $1 \
-             ORDER BY ordinal_position",
-        )
-        .bind(table)
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| e.to_string())?;
-
-        let column_names: Vec<String> = columns
-            .iter()
-            .filter_map(|r| r.try_get::<String, _>(0).ok())
+        let column_names: Vec<String> = self
+            .catalog_columns(table)
+            .await?
+            .into_iter()
+            .map(|c| c.name)
             .collect();
 
         let select_list = if column_names.is_empty() {
@@ -315,7 +299,7 @@ impl DatabaseDriver for PostgresDriver {
         let sql = format!(
             "SELECT {} FROM {}{} LIMIT {} OFFSET {}",
             select_list,
-            Self::quote_ident(table),
+            quote_table(&DriverType::PostgreSQL, table),
             order_clause,
             limit,
             offset
@@ -324,7 +308,7 @@ impl DatabaseDriver for PostgresDriver {
         self.execute_query(&sql).await
     }
 
-    async fn insert_row(&self, table: &str, values: &[CellValue]) -> Result<u64, String> {
+    async fn insert_row(&self, table: &TableRef, values: &[CellValue]) -> Result<u64, String> {
         if values.is_empty() {
             return Err("no values to insert".to_string());
         }
@@ -350,7 +334,7 @@ impl DatabaseDriver for PostgresDriver {
             .join(", ");
         let sql = format!(
             "INSERT INTO {} ({}) VALUES ({})",
-            Self::quote_ident(table),
+            quote_table(&DriverType::PostgreSQL, table),
             cols,
             placeholders
         );
@@ -366,7 +350,7 @@ impl DatabaseDriver for PostgresDriver {
 
     async fn update_row(
         &self,
-        table: &str,
+        table: &TableRef,
         changes: &[CellValue],
         keys: &[CellValue],
     ) -> Result<u64, String> {
@@ -412,7 +396,7 @@ impl DatabaseDriver for PostgresDriver {
         }
         let sql = format!(
             "UPDATE {} SET {} WHERE {}",
-            Self::quote_ident(table),
+            quote_table(&DriverType::PostgreSQL, table),
             set_clause,
             where_parts.join(" AND ")
         );
@@ -431,7 +415,7 @@ impl DatabaseDriver for PostgresDriver {
         Ok(done.rows_affected())
     }
 
-    async fn delete_row(&self, table: &str, keys: &[CellValue]) -> Result<u64, String> {
+    async fn delete_row(&self, table: &TableRef, keys: &[CellValue]) -> Result<u64, String> {
         if keys.is_empty() {
             return Err("no key to identify the row".to_string());
         }
@@ -454,7 +438,7 @@ impl DatabaseDriver for PostgresDriver {
         }
         let sql = format!(
             "DELETE FROM {} WHERE {}",
-            Self::quote_ident(table),
+            quote_table(&DriverType::PostgreSQL, table),
             where_parts.join(" AND ")
         );
         let mut query = sqlx::query(&sql);

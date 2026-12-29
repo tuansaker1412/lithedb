@@ -482,100 +482,6 @@ void MainWindow::stop_connection_loading_animation(const QString& connectionId)
     refresh_connection_buttons();
 }
 
-void MainWindow::load_schema_for_connection(const QString& connectionId)
-{
-    QStandardItem* connectionItem = nullptr;
-    for (int row = 0; row < connection_model_->rowCount(); ++row) {
-        auto* item = connection_model_->item(row);
-        if (item && item->data(RoleConnectionId).toString() == connectionId) {
-            connectionItem = item;
-            break;
-        }
-    }
-    if (!connectionItem) {
-        status_label_->setText("Connection not found");
-        return;
-    }
-    connectionItem->removeRows(0, connectionItem->rowCount());
-    invalidate_completions(connectionId);
-    start_connection_loading_animation(connectionId, connectionItem);
-    refresh_connection_buttons();
-    status_label_->setText(QString("Loading schema for %1... (Cancel to abort)").arg(connectionItem->data(RoleBaseName).toString()));
-
-    BridgeClient::instance()->send_command("list-schema", {connectionId},
-        [this, connectionItem, connectionId](const QJsonObject& response) {
-            // User cancelled disconnect while schema was loading.
-            if (!connected_connection_ids_.contains(connectionId)
-                && !loading_connections_.contains(connectionId)) {
-                return;
-            }
-            stop_connection_loading_animation(connectionId);
-            if (response.contains("error")) {
-                connected_connection_ids_.remove(connectionId);
-                connectionItem->setText(connectionItem->data(RoleBaseName).toString());
-                lith_mainwindow::apply_connection_status_icon(connectionItem, false);
-                const auto err = response.value("error").toString();
-                const bool cancelled = err.contains(QStringLiteral("cancelled"), Qt::CaseInsensitive)
-                    || err.contains(QStringLiteral("exited"), Qt::CaseInsensitive);
-                if (cancelled) {
-                    status_label_->setText("Connection cancelled");
-                } else {
-                    status_label_->setText("Connect failed");
-                    QMessageBox::warning(this, "Connect Failed",
-                        err.isEmpty() ? "Could not connect to the selected database." : err);
-                }
-                sidebar_->set_view_mode(ConnectionSidebarWidget::ViewMode::Content);
-                refresh_connection_buttons();
-                return;
-            }
-            if (!connected_connection_ids_.contains(connectionId)) {
-                return;
-            }
-            const auto data = response.value("data");
-            if (!data.isArray()) {
-                connected_connection_ids_.remove(connectionId);
-                connectionItem->setText(connectionItem->data(RoleBaseName).toString());
-                lith_mainwindow::apply_connection_status_icon(connectionItem, false);
-                status_label_->setText("Invalid schema payload");
-                refresh_connection_buttons();
-                return;
-            }
-            connectionItem->setText(connectionItem->data(RoleBaseName).toString());
-            lith_mainwindow::apply_connection_status_icon(connectionItem, true);
-            const QString driver = connectionItem->data(RoleDriver).toString();
-            for (const auto& dbValue : data.toArray()) {
-                const auto dbObject = dbValue.toObject();
-                const auto dbName = dbObject.value("database").toString();
-                auto* dbItem = new QStandardItem(lith_mainwindow::database_item_icon(), dbName);
-                dbItem->setData("database", RoleKind);
-                dbItem->setData(connectionId, RoleConnectionId);
-                dbItem->setData(dbName, RoleDatabase);
-                dbItem->setData(driver, RoleDriver);
-                for (const auto& tableValue : dbObject.value("tables").toArray()) {
-                    const auto tableName = tableValue.toString();
-                    auto* tableItem = new QStandardItem(lith_mainwindow::table_item_icon(), tableName);
-                    tableItem->setData("table", RoleKind);
-                    tableItem->setData(connectionId, RoleConnectionId);
-                    tableItem->setData(dbName, RoleDatabase);
-                    tableItem->setData(tableName, RoleTable);
-                    tableItem->setData(driver, RoleDriver);
-                    dbItem->appendRow(tableItem);
-                }
-                connectionItem->appendRow(dbItem);
-            }
-            connected_connection_ids_.insert(connectionId);
-            current_connection_id_ = connectionId;
-            current_connection_driver_ = driver;
-            sidebar_->tree_view()->expand(connectionItem->index());
-            sidebar_->set_view_mode(ConnectionSidebarWidget::ViewMode::Content);
-            setWindowTitle(QString("LitheDB - %1").arg(connectionItem->data(RoleBaseName).toString()));
-            status_label_->setText(QString("Connected to %1").arg(connectionItem->data(RoleBaseName).toString()));
-            refresh_query_database_dropdowns();
-            refresh_connection_buttons();
-        }
-    );
-}
-
 void MainWindow::create_database_dialog(const QString& connectionId)
 {
     if (connected_connection_ids_.isEmpty()) {
@@ -684,14 +590,7 @@ void MainWindow::seed_sidebar()
     connect(tree, &QTreeView::doubleClicked, this, [this](const QModelIndex& index) {
         auto* item = connection_model_->itemFromIndex(index);
         if (!item) return;
-        if (item->data(RoleKind).toString() == "table") {
-            load_table_content(
-                item->data(RoleConnectionId).toString(),
-                item->data(RoleDatabase).toString(),
-                item->data(RoleTable).toString()
-            );
-            return;
-        }
+        open_tree_item(item);
         if (item->data(RoleKind).toString() == "connection"
             && !connected_connection_ids_.contains(item->data(RoleConnectionId).toString())) {
             connect_selected_connection();
@@ -729,8 +628,12 @@ void MainWindow::seed_sidebar()
     connect(sidebar_, &ConnectionSidebarWidget::dropDatabaseRequested, this, [this](const QString& connectionId, const QString& databaseName) {
         drop_database_dialog(connectionId, databaseName);
     });
-    connect(sidebar_, &ConnectionSidebarWidget::tableOpenRequested, this, [this](const QString& connectionId, const QString& database, const QString& table) {
-        load_table_content(connectionId, database, table);
+    connect(sidebar_, &ConnectionSidebarWidget::schemaActionRequested, this, &MainWindow::handle_schema_action);
+    connect(tree, &QTreeView::expanded, this, [this](const QModelIndex& index) {
+        auto* item = connection_model_->itemFromIndex(index);
+        if (item && item->data(RoleLoad).toInt() == 0) {
+            load_branch(item);
+        }
     });
     refresh_connection_buttons();
 }

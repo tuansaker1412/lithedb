@@ -8,7 +8,10 @@
 namespace lith_models {
 
 struct SqlTable {
+    QString schema;
     QString name;
+    /// False when SQL has to name the schema to reach the table.
+    bool visible = true;
     QStringList columns;
 };
 

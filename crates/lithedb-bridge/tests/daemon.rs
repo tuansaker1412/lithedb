@@ -105,7 +105,7 @@ fn slow_query_blocks_only_its_own_tab_test() {
     bridge.send(
         "table",
         "fetch-table",
-        json!(["a", "main", "t", 0, 100, "", true]),
+        json!(["a", "main", {"name": "t"}, 0, 100, "", true]),
     );
     assert_eq!(bridge.expect("table")["data"]["columns"], json!(["id"]));
     bridge.send(
@@ -215,7 +215,7 @@ fn editor_commands_test() {
     bridge.send("complete", "list-completions", json!(["a", "main"]));
     assert_eq!(
         bridge.expect("complete")["data"],
-        json!([{"name": "t", "columns": ["id", "name"]}])
+        json!([{"schema": "", "name": "t", "visible": true, "columns": ["id", "name"]}])
     );
     bridge.send(
         "split",
@@ -246,4 +246,55 @@ fn editor_commands_test() {
     bridge.expect("clear");
     bridge.send("history", "list-history", json!(["", 10]));
     assert_eq!(bridge.expect("history")["data"], json!([]));
+}
+
+#[test]
+fn schema_changes_are_previewed_then_run_test() {
+    let mut bridge = Bridge::start("ddl");
+    let change = json!({"action": "create_table", "table": {"schema": "", "name": "t"},
+        "columns": [{"name": "id", "data_type": "INTEGER", "primary_key": true}]});
+    bridge.send("build", "build-ddl", json!(["a", "main", change]));
+    let statements = bridge.expect("build")["data"].clone();
+    let list = json!(["a", "main", "", "tables"]);
+    bridge.send("before", "list-objects", list.clone());
+    assert_eq!(bridge.expect("before")["data"], json!([]));
+
+    bridge.send("run", "run-ddl", json!(["a", "main", statements, "ddl-1"]));
+    assert_eq!(bridge.expect("run")["data"], true);
+    bridge.send("after", "list-objects", list);
+    assert_eq!(
+        bridge.expect("after")["data"],
+        json!([{"schema": "", "name": "t", "kind": "table", "detail": ""}])
+    );
+    bridge.send("databases", "list-databases", json!(["a"]));
+    assert_eq!(bridge.expect("databases")["data"], json!(["main"]));
+    let object = json!({"name": "t", "kind": "table"});
+    bridge.send("ddl", "object-ddl", json!(["a", "main", object]));
+    assert!(bridge.expect("ddl")["data"]
+        .as_str()
+        .is_some_and(|ddl| ddl.starts_with("CREATE TABLE \"t\"")));
+    bridge.send(
+        "fetch",
+        "fetch-table",
+        json!(["a", "main", {"schema": "", "name": "t"}]),
+    );
+    assert_eq!(bridge.expect("fetch")["data"]["columns"], json!(["id"]));
+    bridge.send("history", "list-history", json!(["CREATE TABLE", 10]));
+    assert_eq!(bridge.expect("history")["data"][0]["status"], "ok");
+}
+
+#[test]
+fn schema_change_can_be_stopped_test() {
+    let mut bridge = Bridge::start("ddl-stop");
+    bridge.query("tab", "CREATE TABLE t (id INTEGER)");
+    let slow = [format!("CREATE TABLE copy AS {ENDLESS}")];
+    bridge.send("run", "run-ddl", json!(["a", "main", slow, "ddl-1"]));
+    bridge.send("stop", "cancel-query", json!(["ddl-1"]));
+    assert_eq!(bridge.expect("stop")["data"], true);
+    assert_eq!(bridge.expect("run")["cancelled"], true);
+    bridge.send("tables", "list-objects", json!(["a", "main", "", "tables"]));
+    assert_eq!(
+        bridge.expect("tables")["data"].as_array().map(Vec::len),
+        Some(1)
+    );
 }

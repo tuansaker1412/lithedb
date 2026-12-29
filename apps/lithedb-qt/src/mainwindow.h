@@ -1,7 +1,9 @@
 #pragma once
 
 #include "models/query_tab_state.h"
+#include "models/schema_action.h"
 #include "models/sql_completion.h"
+#include "models/table_target.h"
 
 #include <QHash>
 #include <QMainWindow>
@@ -16,6 +18,7 @@ class QAbstractItemModel;
 class QApplication;
 class QCloseEvent;
 class QEvent;
+class QJsonArray;
 class QJsonObject;
 class QLabel;
 class QModelIndex;
@@ -34,6 +37,7 @@ class QPoint;
 class ConnectionSidebarWidget;
 class QueryEditorTabWidget;
 class QueryResultWidget;
+class SchemaChangeDialog;
 class TablePageWidget;
 struct StatementRun;
 
@@ -100,17 +104,42 @@ private:
     void delete_selected_connection();
     void create_database_dialog(const QString& connectionId = QString());
     void drop_database_dialog(const QString& connectionId = QString(), const QString& databaseName = QString());
+    QStandardItem* connection_item(const QString& connectionId) const;
     void load_schema_for_connection(const QString& connectionId);
+    void load_branch(QStandardItem* item);
+    void set_branch_children(QStandardItem* branch, const QList<QStandardItem*>& children);
+    void remember_open_branches(QStandardItem* item);
+    void show_schemas(QStandardItem* database, const QJsonArray& data);
+    void show_objects(QStandardItem* group, const QJsonArray& data);
+    void reload_schema_branches(const lith_models::TableTarget& target);
+    void open_tree_item(const QStandardItem* item);
+    void handle_schema_action(lith_models::SchemaAction action, const QModelIndex& index);
+    void open_sql_in_new_tab(const lith_models::TableTarget& target, const QString& sql);
+    void show_object_ddl(const lith_models::TableTarget& target, const QJsonObject& object);
+    void open_change_form(SchemaChangeDialog* form);
+    void open_foreign_key_form(const lith_models::TableTarget& target, const QStringList& columns);
+    /// Asks the bridge for the SQL of a change and shows it. Nothing runs before the user confirms.
+    void review_change(
+        const lith_models::TableTarget& target, const QJsonObject& change, SchemaChangeDialog* form = nullptr);
+    void open_change_preview(
+        const lith_models::TableTarget& target,
+        const QJsonObject& change,
+        const QJsonArray& statements,
+        SchemaChangeDialog* form
+    );
+    void finish_change(const lith_models::TableTarget& target, const QJsonObject& change);
     void copy_query_result_cell(QueryResultWidget* widget);
     void copy_query_result_row_json(QueryResultWidget* widget);
     void copy_query_result_row_csv(QueryResultWidget* widget);
     void export_query_result_csv(QueryResultWidget* widget);
-    void load_table_content(const QString& connectionId, const QString& database, const QString& table);
+    void load_table_content(const lith_models::TableTarget& target);
     void reload_current_table();
     void load_current_table_page();
+    void load_table_page(TablePageWidget* page);
+    void connect_structure_actions(TablePageWidget* page);
     void apply_current_sort();
     void sync_current_table_page();
-    TablePageWidget* ensure_table_tab(const QString& connectionId, const QString& database, const QString& table);
+    TablePageWidget* ensure_table_tab(const lith_models::TableTarget& target);
     TablePageWidget* current_table_page() const;
     void set_table_page_loading(TablePageWidget* tablePage, bool loading, const QString& message);
     void populate_structure_page(TablePageWidget* tablePage, const QJsonObject& object);
@@ -122,7 +151,9 @@ private:
     void clear_resize_affordance(QWidget* watched = nullptr);
     bool start_window_resize(Qt::Edges edges);
     void run_write_command_async(
-        const QStringList& args,
+        TablePageWidget* page,
+        const QString& command,
+        const QStringList& values,
         const QString& pendingStatus,
         const QString& successStatus,
         const QString& successTitle,
@@ -182,6 +213,9 @@ private:
     int running_query_count_ = 0;
     int next_query_number_ = 1;
     QHash<QString, lith_models::SqlCompletionSchemaPtr> completion_schemas_;
+    QSet<QString> branches_to_reopen_;
+    int branch_request_ = 0;
+    int next_change_number_ = 0;
     QTimer* workspace_timer_ = nullptr;
     bool workspace_loaded_ = false;
     QMap<QString, LoadingConnection> loading_connections_;

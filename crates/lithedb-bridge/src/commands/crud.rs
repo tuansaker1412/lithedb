@@ -13,7 +13,7 @@ pub fn insert_row(
         if !database.is_empty() {
             state.use_database(database).await?;
         }
-        state.insert_row(table, values).await
+        state.insert_row(&table.into(), values).await
     })
 }
 
@@ -30,7 +30,7 @@ pub fn update_row(
         if !database.is_empty() {
             state.use_database(database).await?;
         }
-        state.update_row(table, changes, keys).await
+        state.update_row(&table.into(), changes, keys).await
     })
 }
 
@@ -45,7 +45,7 @@ pub fn delete_row(
         if !database.is_empty() {
             state.use_database(database).await?;
         }
-        state.delete_row(table, keys).await
+        state.delete_row(&table.into(), keys).await
     })
 }
 

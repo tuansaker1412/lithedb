@@ -14,10 +14,16 @@ The format is intentionally lightweight and release-oriented.
 - Auto-commit switch with Commit and Roll Back for each SQL tab
 - SQL editor with line numbers, completion for keywords, tables, and columns, find and replace, and SQL formatting
 - Query history, opening and saving `.sql` files, and SQL tabs that reopen after a restart
+- Every PostgreSQL schema is available, not only `public`
+- Schema tree with tables, views, functions, triggers, and sequences that loads each branch when it is opened
+- View the DDL of any object in the tree
+- Create, rename, truncate, and drop tables, and change columns, indexes, and foreign keys, always with the SQL shown before it runs and a Stop button while it runs
 - Query results show affected rows, run time, and a notice when only the first rows are loaded
 
 ### Changed
 
+- The sidebar filter searches the branches that have been opened, because the tree no longer loads every table on connect
+- Refresh Schema reloads the selected connection and keeps open branches open
 - `Ctrl+Enter` runs only the statement at the cursor instead of the whole tab
 - Upgraded `sqlx` to 0.8.6, which removes the warning about future Rust versions
 - MySQL binary values that contain readable text are shown as text in query results, other binary values stay in hex
@@ -26,6 +32,8 @@ The format is intentionally lightweight and release-oriented.
 
 ### Fixed
 
+- Switching tabs while a table was loading could show the structure of another table
+- Table tabs stayed open after their connection was closed
 - A failing SQL statement was sent to the server a second time
 - MySQL `TIME` values that are negative or longer than 24 hours were wrong or stopped the query
 - Query results showed NULL for many types that had a value, such as MySQL `DECIMAL`, `TIMESTAMP`, and `JSON`, and PostgreSQL arrays and enums

@@ -13,6 +13,11 @@ pub(super) use super::driver::{
 pub(super) use super::session::{QueryError, QuerySession};
 pub(super) use crate::config::settings;
 
+use super::catalog::{CompletionColumn, DbObject, ObjectGroup, TableRef};
+use super::ddl::{self, quote_table, SchemaChange};
+use crate::config::connection::DriverType;
+
+mod catalog;
 mod pool;
 mod session;
 mod value;
@@ -96,9 +101,33 @@ impl DatabaseDriver for SqliteDriver {
             .collect())
     }
 
-    async fn list_columns(&self, _database: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
+    async fn list_objects(
+        &self,
+        _database: &str,
+        _schema: &str,
+        group: ObjectGroup,
+    ) -> Result<Vec<DbObject>, String> {
+        self.catalog_objects(group).await
+    }
+
+    async fn object_ddl(&self, object: &DbObject) -> Result<String, String> {
+        self.catalog_ddl(object).await
+    }
+
+    async fn plan_change(&self, change: &SchemaChange) -> Result<Vec<String>, String> {
+        ddl::plan(&DriverType::SQLite, change, None)
+    }
+
+    async fn list_columns(
+        &self,
+        _database: &str,
+        table: &TableRef,
+    ) -> Result<Vec<ColumnInfo>, String> {
         let pool = self.get_pool().await?;
-        let sql = format!("PRAGMA table_info({})", Self::quote_ident(table));
+        let sql = format!(
+            "PRAGMA table_info({})",
+            quote_table(&DriverType::SQLite, table)
+        );
         let rows = sqlx::query(&sql)
             .fetch_all(&pool)
             .await
@@ -117,34 +146,26 @@ impl DatabaseDriver for SqliteDriver {
                     nullable: r.try_get::<i64, _>(3).map(|v| v == 0).unwrap_or(false),
                     is_primary_key,
                     auto_increment,
+                    default_value: r.try_get::<Option<String>, _>(4).unwrap_or_default(),
                 }
             })
             .collect())
     }
 
-    async fn list_all_columns(&self, _database: &str) -> Result<Vec<(String, String)>, String> {
-        let pool = self.get_pool().await?;
-        let rows = sqlx::query(
-            "SELECT m.name, c.name FROM sqlite_master m JOIN pragma_table_info(m.name) c \
-             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%' \
-             ORDER BY m.name, c.cid",
-        )
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(rows
-            .iter()
-            .filter_map(|r| Some((r.try_get(0).ok()?, r.try_get(1).ok()?)))
-            .collect())
+    async fn list_all_columns(&self, _database: &str) -> Result<Vec<CompletionColumn>, String> {
+        self.catalog_completions().await
     }
 
     async fn list_foreign_keys(
         &self,
         _database: &str,
-        table: &str,
+        table: &TableRef,
     ) -> Result<Vec<ForeignKeyInfo>, String> {
         let pool = self.get_pool().await?;
-        let sql = format!("PRAGMA foreign_key_list({})", Self::quote_ident(table));
+        let sql = format!(
+            "PRAGMA foreign_key_list({})",
+            quote_table(&DriverType::SQLite, table)
+        );
         let rows = sqlx::query(&sql)
             .fetch_all(&pool)
             .await
@@ -158,8 +179,9 @@ impl DatabaseDriver for SqliteDriver {
                 let referenced_table = r.try_get::<String, _>(2).unwrap_or_default();
                 let referenced_column = r.try_get::<String, _>(4).unwrap_or_default();
                 ForeignKeyInfo {
-                    name: format!("fk_{}_{}", table, id),
+                    name: format!("fk_{}_{}", table.name, id),
                     column,
+                    referenced_schema: String::new(),
                     referenced_table,
                     referenced_column,
                 }
@@ -167,9 +189,16 @@ impl DatabaseDriver for SqliteDriver {
             .collect())
     }
 
-    async fn list_indexes(&self, _database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
+    async fn list_indexes(
+        &self,
+        _database: &str,
+        table: &TableRef,
+    ) -> Result<Vec<IndexInfo>, String> {
         let pool = self.get_pool().await?;
-        let list_sql = format!("PRAGMA index_list({})", Self::quote_ident(table));
+        let list_sql = format!(
+            "PRAGMA index_list({})",
+            quote_table(&DriverType::SQLite, table)
+        );
         let index_rows = sqlx::query(&list_sql)
             .fetch_all(&pool)
             .await
@@ -196,6 +225,7 @@ impl DatabaseDriver for SqliteDriver {
                 columns,
                 unique,
                 primary: origin == "pk",
+                constraint: origin != "c",
             });
         }
         Ok(indexes)
@@ -222,7 +252,7 @@ impl DatabaseDriver for SqliteDriver {
 
     async fn fetch_table_data(
         &self,
-        table: &str,
+        table: &TableRef,
         offset: u64,
         limit: u64,
         order_by: Option<(&str, bool)>,
@@ -239,7 +269,7 @@ impl DatabaseDriver for SqliteDriver {
 
         let sql = format!(
             "SELECT * FROM {}{} LIMIT {} OFFSET {}",
-            Self::quote_ident(table),
+            quote_table(&DriverType::SQLite, table),
             order_clause,
             limit,
             offset
@@ -248,7 +278,7 @@ impl DatabaseDriver for SqliteDriver {
         self.execute_query(&sql).await
     }
 
-    async fn insert_row(&self, table: &str, values: &[CellValue]) -> Result<u64, String> {
+    async fn insert_row(&self, table: &TableRef, values: &[CellValue]) -> Result<u64, String> {
         if values.is_empty() {
             return Err("no values to insert".to_string());
         }
@@ -269,7 +299,7 @@ impl DatabaseDriver for SqliteDriver {
             .join(", ");
         let sql = format!(
             "INSERT INTO {} ({}) VALUES ({})",
-            Self::quote_ident(table),
+            quote_table(&DriverType::SQLite, table),
             cols,
             placeholders
         );
@@ -285,7 +315,7 @@ impl DatabaseDriver for SqliteDriver {
 
     async fn update_row(
         &self,
-        table: &str,
+        table: &TableRef,
         changes: &[CellValue],
         keys: &[CellValue],
     ) -> Result<u64, String> {
@@ -322,7 +352,7 @@ impl DatabaseDriver for SqliteDriver {
             .join(" AND ");
         let sql = format!(
             "UPDATE {} SET {} WHERE {}",
-            Self::quote_ident(table),
+            quote_table(&DriverType::SQLite, table),
             set_clause,
             where_clause
         );
@@ -341,7 +371,7 @@ impl DatabaseDriver for SqliteDriver {
         Ok(done.rows_affected())
     }
 
-    async fn delete_row(&self, table: &str, keys: &[CellValue]) -> Result<u64, String> {
+    async fn delete_row(&self, table: &TableRef, keys: &[CellValue]) -> Result<u64, String> {
         if keys.is_empty() {
             return Err("no key to identify the row".to_string());
         }
@@ -361,7 +391,7 @@ impl DatabaseDriver for SqliteDriver {
             .join(" AND ");
         let sql = format!(
             "DELETE FROM {} WHERE {}",
-            Self::quote_ident(table),
+            quote_table(&DriverType::SQLite, table),
             where_clause
         );
         let mut query = sqlx::query(&sql);

@@ -8,18 +8,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use lithedb_core::config::connection::{ConnectionConfig, ConnectionStore, DriverType};
 use lithedb_core::config::history::{HistoryEntry, QueryHistory};
 use lithedb_core::config::workspace;
+use lithedb_core::db::catalog::{DbObject, ObjectGroup, TableRef};
+use lithedb_core::db::ddl::SchemaChange;
 use lithedb_core::db::driver::CellValue;
 use lithedb_core::db::session::{controls_transaction, QueryError, TransactionState};
 use lithedb_core::db::sql_text::{self, SqlStatement};
 use lithedb_core::state::app_state::AppState;
 use lithedb_core::state::runtime::runtime;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::payloads::{
-    ColumnInfoPayload, ConnectionInput, ConnectionSummary, ForeignKeyPayload, IndexPayload,
-    QueryResultPayload, SchemaDatabase, StructurePayload,
+    CompletionTable, ConnectionInput, ConnectionSummary, QueryResultPayload, StructurePayload,
 };
 use crate::pool::ConnectionPool;
 use crate::sessions::{PendingQuery, SessionRegistry};
@@ -151,6 +153,11 @@ fn arg_str(args: &[Value], index: usize) -> Result<&str, String> {
     args.get(index)
         .and_then(|v| v.as_str())
         .ok_or_else(|| format!("missing string arg at position {index}"))
+}
+
+fn arg_as<T: DeserializeOwned>(args: &[Value], index: usize) -> Result<T, String> {
+    let value = args.get(index).cloned().unwrap_or(Value::Null);
+    serde_json::from_value(value).map_err(|e| format!("invalid arg at position {index}: {e}"))
 }
 
 fn arg_u64(args: &[Value], index: usize, default: u64) -> Result<u64, String> {
@@ -338,49 +345,50 @@ fn handle_disconnect(daemon: &Daemon, connection_id: &str) -> Value {
     Value::Bool(true)
 }
 
-fn handle_list_schema(pool: &ConnectionPool, cid: &str) -> Result<Value, String> {
-    let state = pool.acquire(cid, "", None)?;
-    let store = ConnectionStore::new().map_err(|e| e.to_string())?;
-    let connections = store.load().map_err(|e| e.to_string())?;
-    let config = connections
-        .iter()
-        .find(|c| c.id == cid)
-        .cloned()
-        .ok_or_else(|| format!("connection not found: {cid}"))?;
-    let databases = runtime().block_on(async { state.list_schema().await })?;
-    if matches!(config.driver, DriverType::SQLite) {
-        let out: Vec<SchemaDatabase> = databases
-            .into_iter()
-            .map(|(database, tables)| SchemaDatabase { database, tables })
-            .collect();
-        return to_value(&out);
-    }
-    if databases.len() == 1 && !databases[0].1.is_empty() {
-        let out: Vec<SchemaDatabase> = databases
-            .into_iter()
-            .map(|(database, tables)| SchemaDatabase { database, tables })
-            .collect();
-        return to_value(&out);
-    }
-    let mut out = Vec::new();
-    for (database, _tables) in databases {
-        let tables = runtime().block_on(async { state.list_tables_for(&database).await })?;
-        out.push(SchemaDatabase { database, tables });
-    }
-    to_value(&out)
+fn handle_list_databases(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
+    let state = pool.acquire(arg_str(args, 0)?, "", None)?;
+    to_value(&runtime().block_on(state.list_visible_databases())?)
+}
+
+/// Args: [connection_id, database]
+fn handle_list_schemas(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
+    let state = pool.acquire(arg_str(args, 0)?, arg_str(args, 1)?, None)?;
+    to_value(&runtime().block_on(state.list_schemas())?)
+}
+
+/// Args: [connection_id, database, schema, group]
+fn handle_list_objects(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
+    let database = arg_str(args, 1)?;
+    let group: ObjectGroup = arg_as(args, 3)?;
+    let state = pool.acquire(arg_str(args, 0)?, database, None)?;
+    to_value(&runtime().block_on(state.list_objects(database, arg_str(args, 2)?, group))?)
+}
+
+/// Args: [connection_id, database, object]
+fn handle_object_ddl(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
+    let object: DbObject = arg_as(args, 2)?;
+    let state = pool.acquire(arg_str(args, 0)?, arg_str(args, 1)?, None)?;
+    to_value(&runtime().block_on(state.object_ddl(object))?)
+}
+
+/// Args: [connection_id, database, change]. Returns the statements without running them.
+fn handle_build_ddl(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
+    let change: SchemaChange = arg_as(args, 2)?;
+    let state = pool.acquire(arg_str(args, 0)?, arg_str(args, 1)?, None)?;
+    to_value(&runtime().block_on(state.plan_change(change))?)
 }
 
 fn handle_fetch_table(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
-    let table = arg_str(args, 2)?;
+    let table: TableRef = arg_as(args, 2)?;
     let page = arg_u64(args, 3, 0)?;
     let page_size = arg_u64(args, 4, 100)?;
     let order_by = parse_sort_order(args);
     let state = pool.acquire(cid, database, None)?;
     let result = runtime().block_on(async {
         state
-            .load_table_data(database, table, page, page_size, order_by)
+            .load_table_data(database, &table, page, page_size, order_by)
             .await
     })?;
     Ok(query_result_payload(result))
@@ -389,76 +397,46 @@ fn handle_fetch_table(pool: &ConnectionPool, args: &[Value]) -> Result<Value, St
 fn handle_table_structure(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
-    let table = arg_str(args, 2)?;
+    let table: TableRef = arg_as(args, 2)?;
     let state = pool.acquire(cid, database, None)?;
-    let columns = runtime().block_on(async { state.list_columns(database, table).await })?;
-    let fks = runtime().block_on(async { state.list_foreign_keys(database, table).await })?;
-    let idxs = runtime().block_on(async { state.list_indexes(database, table).await })?;
-    let payload = StructurePayload {
-        columns: columns
-            .into_iter()
-            .map(|c| ColumnInfoPayload {
-                name: c.name,
-                data_type: c.data_type,
-                nullable: c.nullable,
-                is_primary_key: c.is_primary_key,
-                auto_increment: c.auto_increment,
-            })
-            .collect(),
-        foreign_keys: fks
-            .into_iter()
-            .map(|fk| ForeignKeyPayload {
-                name: fk.name,
-                column: fk.column,
-                referenced_table: fk.referenced_table,
-                referenced_column: fk.referenced_column,
-            })
-            .collect(),
-        indexes: idxs
-            .into_iter()
-            .map(|i| IndexPayload {
-                name: i.name,
-                columns: i.columns,
-                unique: i.unique,
-                primary: i.primary,
-            })
-            .collect(),
-    };
-    to_value(&payload)
+    let columns = runtime().block_on(async { state.list_columns(database, &table).await })?;
+    let fks = runtime().block_on(async { state.list_foreign_keys(database, &table).await })?;
+    let idxs = runtime().block_on(async { state.list_indexes(database, &table).await })?;
+    to_value(&StructurePayload::new(columns, fks, idxs))
 }
 
 fn handle_insert_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
-    let table = arg_str(args, 2)?;
+    let table: TableRef = arg_as(args, 2)?;
     let values_json = arg_str(args, 3)?;
     let values = parse_cell_values(values_json)?;
     let state = pool.acquire(cid, database, None)?;
-    let affected = runtime().block_on(async { state.insert_row(table, values).await })?;
+    let affected = runtime().block_on(async { state.insert_row(&table, values).await })?;
     Ok(Value::Number(affected.into()))
 }
 
 fn handle_update_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
-    let table = arg_str(args, 2)?;
+    let table: TableRef = arg_as(args, 2)?;
     let changes_json = arg_str(args, 3)?;
     let keys_json = arg_str(args, 4)?;
     let changes = parse_cell_values(changes_json)?;
     let keys = parse_cell_values(keys_json)?;
     let state = pool.acquire(cid, database, None)?;
-    let affected = runtime().block_on(async { state.update_row(table, changes, keys).await })?;
+    let affected = runtime().block_on(async { state.update_row(&table, changes, keys).await })?;
     Ok(Value::Number(affected.into()))
 }
 
 fn handle_delete_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
-    let table = arg_str(args, 2)?;
+    let table: TableRef = arg_as(args, 2)?;
     let keys_json = arg_str(args, 3)?;
     let keys = parse_cell_values(keys_json)?;
     let state = pool.acquire(cid, database, None)?;
-    let affected = runtime().block_on(async { state.delete_row(table, keys).await })?;
+    let affected = runtime().block_on(async { state.delete_row(&table, keys).await })?;
     Ok(Value::Number(affected.into()))
 }
 
@@ -508,18 +486,21 @@ fn handle_list_completions(pool: &ConnectionPool, args: &[Value]) -> Result<Valu
     let database = arg_str(args, 1)?;
     let state = pool.acquire(arg_str(args, 0)?, database, None)?;
     let columns = runtime().block_on(async { state.list_all_columns(database).await })?;
-    let mut tables: Vec<(String, Vec<String>)> = Vec::new();
-    for (table, column) in columns {
+    let mut tables: Vec<CompletionTable> = Vec::new();
+    for column in columns {
         match tables.last_mut() {
-            Some((name, columns)) if *name == table => columns.push(column),
-            _ => tables.push((table, vec![column])),
+            Some(table) if table.name == column.table && table.schema == column.schema => {
+                table.columns.push(column.column);
+            }
+            _ => tables.push(CompletionTable {
+                schema: column.schema,
+                name: column.table,
+                visible: column.visible,
+                columns: vec![column.column],
+            }),
         }
     }
-    let tables: Vec<Value> = tables
-        .into_iter()
-        .map(|(name, columns)| serde_json::json!({ "name": name, "columns": columns }))
-        .collect();
-    Ok(Value::Array(tables))
+    to_value(&tables)
 }
 
 fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
@@ -562,7 +543,11 @@ fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
             workspace::save(value).map_err(|e| e.to_string())?;
             Ok(Value::Bool(true))
         }
-        "list-schema" => handle_list_schema(pool, arg_str(a, 0)?),
+        "list-databases" => handle_list_databases(pool, a),
+        "list-schemas" => handle_list_schemas(pool, a),
+        "list-objects" => handle_list_objects(pool, a),
+        "object-ddl" => handle_object_ddl(pool, a),
+        "build-ddl" => handle_build_ddl(pool, a),
         "fetch-table" => handle_fetch_table(pool, a),
         "table-structure" => handle_table_structure(pool, a),
         "insert-row" => handle_insert_row(pool, a),
@@ -586,36 +571,78 @@ fn runs_on_reader_thread(command: &str) -> bool {
     )
 }
 
+enum Work {
+    Statement { autocommit: bool },
+    Changes(Vec<String>),
+}
+
 struct QueryRequest {
     query: PendingQuery,
     connection_id: String,
     database: String,
     sql: String,
-    autocommit: bool,
+    session_id: String,
+    work: Work,
 }
 
-/// Args: [connection_id, database, sql, session_id, autocommit]
-fn begin_query(daemon: &Daemon, args: &[Value]) -> Result<QueryRequest, String> {
+/// Args of `execute-query`: [connection_id, database, sql, session_id, autocommit]
+/// Args of `run-ddl`: [connection_id, database, statements, session_id]
+fn begin_query(daemon: &Daemon, command: &str, args: &[Value]) -> Result<QueryRequest, String> {
     let connection_id = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
-    let sql = arg_str(args, 2)?;
+    let (sql, work) = if command == "run-ddl" {
+        let statements: Vec<String> = arg_as(args, 2)?;
+        (statements.join(";\n"), Work::Changes(statements))
+    } else {
+        let autocommit = args.get(4).and_then(Value::as_bool).unwrap_or(true);
+        (
+            arg_str(args, 2)?.to_string(),
+            Work::Statement { autocommit },
+        )
+    };
     let session_id = arg_str(args, 3)?;
     let query = daemon.sessions.begin(session_id, connection_id, database)?;
     Ok(QueryRequest {
         query,
         connection_id: connection_id.to_string(),
         database: database.to_string(),
-        sql: sql.to_string(),
-        autocommit: args.get(4).and_then(Value::as_bool).unwrap_or(true),
+        sql,
+        session_id: session_id.to_string(),
+        work,
     })
+}
+
+/// PostgreSQL and SQLite can undo schema changes. MySQL commits each one by itself.
+fn has_transactional_ddl(connection_id: &str) -> Result<bool, String> {
+    let store = ConnectionStore::new().map_err(|e| e.to_string())?;
+    let connections = store.load().map_err(|e| e.to_string())?;
+    connections
+        .iter()
+        .find(|c| c.id == connection_id)
+        .map(|c| c.driver != DriverType::MySQL)
+        .ok_or_else(|| format!("connection not found: {connection_id}"))
 }
 
 fn run_query(daemon: &Daemon, stdout: &Mutex<io::Stdout>, id: String, request: QueryRequest) {
     let started = SystemTime::now();
     let clock = Instant::now();
-    let (result, transaction) = request
-        .query
-        .run(&daemon.pool, &request.sql, request.autocommit);
+    let (result, transaction, rows) = match request.work {
+        Work::Statement { autocommit } => {
+            let (result, transaction) = request.query.run(&daemon.pool, &request.sql, autocommit);
+            let rows = result.as_ref().map_or(0, |r| r.rows_affected);
+            (result.map(query_result_payload), Some(transaction), rows)
+        }
+        Work::Changes(statements) => {
+            let result = has_transactional_ddl(&request.connection_id)
+                .map_err(QueryError::Failed)
+                .and_then(|transactional| {
+                    let query = request.query;
+                    query.run_changes(&daemon.pool, &statements, transactional)
+                });
+            daemon.sessions.close(&request.session_id);
+            (result.map(|()| Value::Bool(true)), None, 0)
+        }
+    };
     let entry = HistoryEntry {
         time: started
             .duration_since(UNIX_EPOCH)
@@ -630,12 +657,11 @@ fn run_query(daemon: &Daemon, stdout: &Mutex<io::Stdout>, id: String, request: Q
             Err(_) => "failed",
         }
         .to_string(),
-        rows: result.as_ref().map_or(0, |r| r.rows_affected),
+        rows,
     };
-    let result = result.map(query_result_payload).map_err(CommandError::from);
     let response = DaemonResponse {
-        transaction: Some(transaction),
-        ..DaemonResponse::from_result(id, result)
+        transaction,
+        ..DaemonResponse::from_result(id, result.map_err(CommandError::from))
     };
     write_response(stdout, &response);
     if controls_transaction(&entry.sql) {
@@ -683,8 +709,8 @@ pub fn run_daemon() -> Result<(), String> {
             continue;
         }
 
-        let query = if request.command == "execute-query" {
-            match begin_query(&daemon, &request.args) {
+        let query = if matches!(request.command.as_str(), "execute-query" | "run-ddl") {
+            match begin_query(&daemon, &request.command, &request.args) {
                 Ok(query) => Some(query),
                 Err(error) => {
                     write_response(&stdout, &DaemonResponse::error(request.id, error));

@@ -8,18 +8,9 @@
 #include <QTabWidget>
 #include <QVBoxLayout>
 
-TablePageWidget::TablePageWidget(
-    const QString& connectionId,
-    const QString& driver,
-    const QString& database,
-    const QString& table,
-    QWidget* parent
-)
+TablePageWidget::TablePageWidget(const lith_models::TableTarget& target, QWidget* parent)
     : QWidget(parent)
-    , connection_id_(connectionId)
-    , driver_(driver)
-    , database_(database)
-    , table_(table)
+    , target_(target)
 {
     auto* pageLayout = new QVBoxLayout(this);
     pageLayout->setContentsMargins(0, 0, 0, 0);
@@ -29,7 +20,10 @@ TablePageWidget::TablePageWidget(
     auto* detailLayout = new QHBoxLayout(detailRow);
     detailLayout->setContentsMargins(10, 8, 10, 2);
     detailLayout->setSpacing(8);
-    detail_label_ = new QLabel(database.isEmpty() ? table : QString("%1.%2").arg(database, table), detailRow);
+    QStringList path{target.database, target.schema, target.table};
+    path.removeAll(QString());
+    detail_label_ = new QLabel(path.join('.'), detailRow);
+    detail_label_->setTextFormat(Qt::PlainText);
     detail_label_->setObjectName("dimCaption");
     detailLayout->addWidget(detail_label_);
     detailLayout->addStretch(1);
@@ -38,6 +32,7 @@ TablePageWidget::TablePageWidget(
     innerTabs->setDocumentMode(true);
     data_widget_ = new TableDataWidget(innerTabs);
     structure_widget_ = new TableStructureWidget(innerTabs);
+    structure_widget_->set_editable(!target.is_view);
     innerTabs->addTab(data_widget_, "Data");
     innerTabs->addTab(structure_widget_, "Structure");
 
@@ -45,10 +40,11 @@ TablePageWidget::TablePageWidget(
     pageLayout->addWidget(innerTabs, 1);
 }
 
-QString TablePageWidget::connection_id() const { return connection_id_; }
-QString TablePageWidget::driver() const { return driver_; }
-QString TablePageWidget::database() const { return database_; }
-QString TablePageWidget::table() const { return table_; }
+const lith_models::TableTarget& TablePageWidget::target() const { return target_; }
+QString TablePageWidget::connection_id() const { return target_.connection_id; }
+QString TablePageWidget::driver() const { return target_.driver; }
+QString TablePageWidget::database() const { return target_.database; }
+QString TablePageWidget::table() const { return target_.table; }
 quint64 TablePageWidget::current_page() const { return current_page_; }
 void TablePageWidget::set_current_page(quint64 page) { current_page_ = page; }
 QLabel* TablePageWidget::detail_label() const { return detail_label_; }

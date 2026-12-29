@@ -122,6 +122,16 @@ QIcon table_item_icon()
     return lith_ui::themed_icon("x-office-spreadsheet-symbolic", QStyle::SP_FileIcon);
 }
 
+QIcon group_item_icon()
+{
+    return lith_ui::themed_icon("folder-symbolic", QStyle::SP_DirIcon);
+}
+
+QIcon object_item_icon()
+{
+    return lith_ui::themed_icon("text-x-script-symbolic", QStyle::SP_FileIcon);
+}
+
 void apply_connection_status_icon(QStandardItem* item, bool connected)
 {
     if (!item) {

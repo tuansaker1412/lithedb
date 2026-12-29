@@ -22,7 +22,7 @@ impl PostgresDriver {
         opts
     }
 
-    pub(super) fn quote_ident(ident: &str) -> String {
+    pub(crate) fn quote_ident(ident: &str) -> String {
         format!("\"{}\"", ident.replace('"', "\"\""))
     }
 

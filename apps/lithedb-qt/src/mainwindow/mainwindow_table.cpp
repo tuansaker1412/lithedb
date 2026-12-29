@@ -4,6 +4,8 @@
 #include "../components/table/table_page_widget.h"
 #include "../components/table/table_structure_widget.h"
 #include "../models/connection_tree_roles.h"
+#include "../dialogs/column_dialog.h"
+#include "../dialogs/index_dialog.h"
 #include "../row_editor_dialog.h"
 #include "../table_model_utils.h"
 #include "../ui_helpers.h"
@@ -44,22 +46,11 @@
 
 using namespace lith_models;
 
-namespace {
-
-} // namespace
-
-void MainWindow::load_table_content(const QString& connectionId, const QString& database, const QString& table)
+void MainWindow::load_table_content(const TableTarget& target)
 {
-    auto* tablePage = ensure_table_tab(connectionId, database, table);
-    if (!tablePage) {
-        return;
-    }
-    current_connection_id_ = connectionId;
-    current_connection_driver_ = tablePage->driver();
-    current_database_ = database;
-    current_table_ = table;
-    current_table_page_ = 0;
+    auto* tablePage = ensure_table_tab(target);
     tablePage->set_current_page(0);
+    sync_current_table_page();
     data_stack_->setCurrentIndex(1);
     load_current_table_page();
 }
@@ -96,9 +87,9 @@ void MainWindow::sync_current_table_page()
     current_table_page_ = currentPage->current_page();
 }
 
-TablePageWidget* MainWindow::ensure_table_tab(const QString& connectionId, const QString& database, const QString& table)
+TablePageWidget* MainWindow::ensure_table_tab(const TableTarget& target)
 {
-    const auto key = QString("table:%1:%2:%3").arg(connectionId, database, table);
+    const auto key = target.key();
     for (int index = 0; index < data_tabs_->count(); ++index) {
         auto* page = qobject_cast<TablePageWidget*>(data_tabs_->widget(index));
         if (!page || page->property("tabKey").toString() != key) {
@@ -108,16 +99,8 @@ TablePageWidget* MainWindow::ensure_table_tab(const QString& connectionId, const
         return page;
     }
 
-    QString driver;
-    const auto matches = connection_model_->findItems("*", Qt::MatchWildcard | Qt::MatchRecursive);
-    for (auto* item : matches) {
-        if (item->data(RoleConnectionId).toString() == connectionId && item->data(RoleKind).toString() == "table") {
-            driver = item->data(RoleDriver).toString();
-            break;
-        }
-    }
-
-    auto* tablePage = new TablePageWidget(connectionId, driver, database, table);
+    auto* tablePage = new TablePageWidget(target);
+    tablePage->setProperty("connectionId", target.connection_id);
     tablePage->setProperty("tabKey", key);
     tablePage->setProperty("tabKind", "table");
 
@@ -165,9 +148,57 @@ TablePageWidget* MainWindow::ensure_table_tab(const QString& connectionId, const
         load_current_table_page();
     });
     connect(tablePage->structure_widget(), &TableStructureWidget::reloadRequested, this, [this]() { reload_current_table(); });
-    const auto tabIndex = data_tabs_->addTab(tablePage, table);
+    connect_structure_actions(tablePage);
+    const auto tabIndex = data_tabs_->addTab(tablePage, target.display_name());
     data_tabs_->setCurrentIndex(tabIndex);
     return tablePage;
+}
+
+void MainWindow::connect_structure_actions(TablePageWidget* page)
+{
+    auto* structure = page->structure_widget();
+    const auto columns = [structure]() {
+        QStringList names;
+        for (int row = 0; row < structure->structure_model()->rowCount(); ++row) {
+            names.append(lith_table::structure_column_name(structure->structure_model(), row));
+        }
+        return names;
+    };
+    const auto review = [this, page](const QString& action, QJsonObject change) {
+        change.insert("action", action);
+        change.insert("table", page->target().reference());
+        review_change(page->target(), change);
+    };
+    connect(structure, &TableStructureWidget::viewDdlRequested, this, [this, page]() {
+        auto object = page->target().reference();
+        object.insert("kind", page->target().is_view ? "view" : "table");
+        show_object_ddl(page->target(), object);
+    });
+    connect(structure, &TableStructureWidget::addColumnRequested, this, [this, page]() {
+        open_change_form(new ColumnDialog(page->target(), {}, this));
+    });
+    connect(structure, &TableStructureWidget::editColumnRequested, this, [this, page](const QJsonObject& column) {
+        open_change_form(new ColumnDialog(page->target(), column, this));
+    });
+    connect(structure, &TableStructureWidget::dropColumnRequested, this, [review](const QJsonObject& column) {
+        review("drop_column", {{"column", column.value("name")}});
+    });
+    connect(structure, &TableStructureWidget::addForeignKeyRequested, this, [this, page, columns]() {
+        open_foreign_key_form(page->target(), columns());
+    });
+    connect(structure, &TableStructureWidget::dropForeignKeyRequested, this, [review](const QJsonObject& key) {
+        review("drop_foreign_key", {{"name", key.value("name")}});
+    });
+    connect(structure, &TableStructureWidget::addIndexRequested, this, [this, page, columns]() {
+        open_change_form(new IndexDialog(page->target(), columns(), this));
+    });
+    connect(structure, &TableStructureWidget::dropIndexRequested, this, [review](const QJsonObject& index) {
+        review("drop_index", {
+            {"name", index.value("name")},
+            {"primary", index.value("primary")},
+            {"constraint", index.value("constraint")},
+        });
+    });
 }
 
 TablePageWidget* MainWindow::current_table_page() const
@@ -193,107 +224,98 @@ void MainWindow::set_table_page_loading(TablePageWidget* tablePage, bool loading
 
 void MainWindow::load_current_table_page()
 {
-    if (current_connection_id_.isEmpty() || current_table_.isEmpty()) {
-        return;
+    if (auto* page = current_table_page()) {
+        page->set_current_page(current_table_page_);
+        load_table_page(page);
     }
+}
 
-    auto* currentPage = current_table_page();
-    if (!currentPage) {
-        currentPage = ensure_table_tab(current_connection_id_, current_database_, current_table_);
-        if (!currentPage) {
-            return;
-        }
-    }
-    currentPage->set_current_page(current_table_page_);
+/// Everything here belongs to `page`, because the user may switch tabs before the answers arrive.
+void MainWindow::load_table_page(TablePageWidget* page)
+{
+    const auto target = page->target();
+    const auto name = target.display_name();
+    const auto number = page->current_page();
+    const auto pageSize = current_table_page_size_;
     // Prevent commitData/closeEditor on a dying editor when the model resets.
-    currentPage->data_widget()->prepare_for_model_reset();
+    page->data_widget()->prepare_for_model_reset();
 
-    const auto sortColumn = currentPage->data_widget()->sort_column_input()->text().trimmed();
-    const auto sortAsc = currentPage->data_widget()->sort_direction_toggle()->isChecked();
-    status_label_->setText(
-        QString("Loading %1 page %2...").arg(current_table_).arg(current_table_page_ + 1)
-    );
-    set_table_page_loading(currentPage, true, QString("Loading page %1...").arg(current_table_page_ + 1));
+    const auto sortColumn = page->data_widget()->sort_column_input()->text().trimmed();
+    const auto sortAsc = page->data_widget()->sort_direction_toggle()->isChecked();
+    status_label_->setText(QString("Loading %1 page %2...").arg(name).arg(number + 1));
+    set_table_page_loading(page, true, QString("Loading page %1...").arg(number + 1));
     if (status_progress_) {
         status_progress_->show();
     }
-    QJsonArray fetchArgs;
-    fetchArgs.append(current_connection_id_);
-    fetchArgs.append(current_database_);
-    fetchArgs.append(current_table_);
-    fetchArgs.append(QString::number(current_table_page_));
-    fetchArgs.append(QString::number(current_table_page_size_));
-    fetchArgs.append(sortColumn);
-    fetchArgs.append(sortAsc ? "true" : "false");
+    const QJsonArray fetchArgs{
+        target.connection_id, target.database, target.reference(), QString::number(number),
+        QString::number(pageSize), sortColumn, sortAsc ? "true" : "false"};
     BridgeClient::instance()->send_command("fetch-table", fetchArgs,
-        [this, currentPage, pageGuard = QPointer<TablePageWidget>(currentPage)](const QJsonObject& response) {
+        [this, target, name, number, pageSize, page = QPointer<TablePageWidget>(page)](const QJsonObject& response) {
             if (status_progress_) {
                 status_progress_->hide();
             }
-            if (!pageGuard) {
+            if (!page) {
                 return;
             }
             if (response.contains("error")) {
                 const auto err = response.value("error").toString();
-                QMessageBox::warning(this, "Load Table Failed", err);
                 status_label_->setText("Load failed");
-                set_table_page_loading(currentPage, false, "Load failed");
+                set_table_page_loading(page, false, "Load failed");
+                QMessageBox::warning(this, "Load Table Failed", err);
                 return;
             }
             const auto resultObject = response.value("data").toObject();
-            auto* resultModel = currentPage->data_widget()->model();
-            const auto columns = resultObject.value("columns").toArray();
             const auto rows = resultObject.value("rows").toArray();
+            auto* data = page->data_widget();
             // Again before applying payload — user may have started editing while loading.
-            currentPage->data_widget()->prepare_for_model_reset();
+            data->prepare_for_model_reset();
             // Progressive fill: first ~25 rows paint immediately, rest in batches.
-            resultModel->setFromQueryPayload(columns, rows, true);
+            data->model()->setFromQueryPayload(resultObject.value("columns").toArray(), rows, true);
             const int totalInPage = rows.size();
-            currentPage->data_widget()->stack()->setCurrentIndex(totalInPage == 0 ? 1 : 2);
-            currentPage->data_widget()->status_label()->setText(
-                QString("Page %1, %2 rows").arg(current_table_page_ + 1).arg(totalInPage)
-            );
-            currentPage->data_widget()->prev_button()->setEnabled(current_table_page_ > 0);
-            currentPage->data_widget()->next_button()->setEnabled(totalInPage >= static_cast<int>(current_table_page_size_));
+            data->stack()->setCurrentIndex(totalInPage == 0 ? 1 : 2);
+            data->prev_button()->setEnabled(number > 0);
+            data->next_button()->setEnabled(totalInPage >= static_cast<int>(pageSize));
 
             // Show grid as soon as first progressive batch is in; structure loads in parallel.
-            set_table_page_loading(currentPage, false,
+            set_table_page_loading(page, false,
                 totalInPage == 0
-                    ? QString("Page %1 empty").arg(current_table_page_ + 1)
-                    : QString("Page %1 — showing rows...").arg(current_table_page_ + 1));
+                    ? QString("Page %1 empty").arg(number + 1)
+                    : QString("Page %1 — showing rows...").arg(number + 1));
             data_stack_->setCurrentIndex(1);
 
             BridgeClient::instance()->send_command("table-structure",
-                {current_connection_id_, current_database_, current_table_},
-                [this, currentPage, totalInPage](const QJsonObject& structResponse) {
+                {target.connection_id, target.database, target.reference()},
+                [this, name, number, page, totalInPage](const QJsonObject& structResponse) {
+                    if (!page) {
+                        return;
+                    }
                     if (!structResponse.contains("error")) {
-                        populate_structure_page(currentPage, structResponse.value("data").toObject());
+                        populate_structure_page(page, structResponse.value("data").toObject());
                     } else {
-                        currentPage->structure_widget()->status_label()->setText("Structure load failed");
-                        const auto err = structResponse.value("error").toString();
-                        QMessageBox::warning(this, "Load Structure Failed", err);
+                        page->structure_widget()->status_label()->setText("Structure load failed");
+                        QMessageBox::warning(this, "Load Structure Failed", structResponse.value("error").toString());
+                        if (!page) {
+                            return;
+                        }
                     }
-                    const auto tabIndex = data_tabs_->indexOf(currentPage);
-                    if (tabIndex >= 0) {
-                        data_tabs_->setTabText(tabIndex, current_table_);
-                    }
-                    auto* model = currentPage->data_widget()->model();
+                    auto* data = page->data_widget();
+                    auto* model = data->model();
+                    const auto ready = QString("Page %1 ready").arg(number + 1);
                     const auto finishStatus = QString("Loaded %1 page %2 (%3 rows)")
-                        .arg(current_table_)
-                        .arg(current_table_page_ + 1)
+                        .arg(name)
+                        .arg(number + 1)
                         .arg(totalInPage);
-                    if (model && model->isProgressivelyLoading()) {
-                        connect(model, &ResultTableModel::progressiveLoadFinished, this,
-                            [this, currentPage, finishStatus]() {
-                                currentPage->data_widget()->status_label()->setText(
-                                    QString("Page %1 ready").arg(current_table_page_ + 1));
+                    if (model->isProgressivelyLoading()) {
+                        connect(model, &ResultTableModel::progressiveLoadFinished, data,
+                            [this, data, ready, finishStatus]() {
+                                data->status_label()->setText(ready);
                                 status_label_->setText(finishStatus);
                             },
-                            static_cast<Qt::ConnectionType>(Qt::SingleShotConnection));
-                        status_label_->setText(QString("Loading remaining rows for %1...").arg(current_table_));
+                            Qt::SingleShotConnection);
+                        status_label_->setText(QString("Loading remaining rows for %1...").arg(name));
                     } else {
-                        currentPage->data_widget()->status_label()->setText(
-                            QString("Page %1 ready").arg(current_table_page_ + 1));
+                        data->status_label()->setText(ready);
                         status_label_->setText(finishStatus);
                     }
                 }
@@ -308,7 +330,7 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
     auto* foreignKeyModel = tablePage->structure_widget()->foreign_key_model();
     auto* indexModel = tablePage->structure_widget()->index_model();
     structureModel->clear();
-    structureModel->setHorizontalHeaderLabels({"#", "Column", "Type", "Nullable", "Key", "Auto Increment"});
+    structureModel->setHorizontalHeaderLabels({"#", "Column", "Type", "Nullable", "Key", "Auto Increment", "Default"});
     int rowIndex = 1;
     for (const auto& columnValue : object.value("columns").toArray()) {
         const auto column = columnValue.toObject();
@@ -319,7 +341,9 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
             new QStandardItem(column.value("nullable").toBool() ? "Yes" : "No"),
             new QStandardItem(column.value("is_primary_key").toBool() ? "PK" : ""),
             new QStandardItem(column.value("auto_increment").toBool() ? "Yes" : ""),
+            new QStandardItem(column.value("default_value").toString()),
         });
+        structureModel->item(structureModel->rowCount() - 1, 0)->setData(column, Qt::UserRole);
     }
 
     // Keep the data widget in sync so inline editing knows which columns are
@@ -331,15 +355,18 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
     foreignKeyModel->setHorizontalHeaderLabels({"Constraint", "Column", "References"});
     for (const auto& foreignKeyValue : object.value("foreign_keys").toArray()) {
         const auto foreignKey = foreignKeyValue.toObject();
+        QStringList references{
+            foreignKey.value("referenced_table").toString(), foreignKey.value("referenced_column").toString()};
+        const auto schema = foreignKey.value("referenced_schema").toString();
+        if (!schema.isEmpty() && schema != tablePage->target().schema) {
+            references.prepend(schema);
+        }
         foreignKeyModel->appendRow({
             new QStandardItem(foreignKey.value("name").toString()),
             new QStandardItem(foreignKey.value("column").toString()),
-            new QStandardItem(
-                QString("%1.%2")
-                    .arg(foreignKey.value("referenced_table").toString())
-                    .arg(foreignKey.value("referenced_column").toString())
-            ),
+            new QStandardItem(references.join('.')),
         });
+        foreignKeyModel->item(foreignKeyModel->rowCount() - 1, 0)->setData(foreignKey, Qt::UserRole);
     }
 
     indexModel->clear();
@@ -360,6 +387,7 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
             new QStandardItem(index.value("unique").toBool() ? "Yes" : "No"),
             new QStandardItem(kind),
         });
+        indexModel->item(indexModel->rowCount() - 1, 0)->setData(index, Qt::UserRole);
     }
 
     tablePage->structure_widget()->foreign_key_stack()->setCurrentIndex(foreignKeyModel->rowCount() == 0 ? 1 : 2);
@@ -581,7 +609,9 @@ void MainWindow::export_current_table_csv()
 }
 
 void MainWindow::run_write_command_async(
-    const QStringList& args,
+    TablePageWidget* page,
+    const QString& command,
+    const QStringList& values,
     const QString& pendingStatus,
     const QString& successStatus,
     const QString& successTitle,
@@ -593,13 +623,13 @@ void MainWindow::run_write_command_async(
     if (status_progress_) {
         status_progress_->show();
     }
-    const QString command = args.first();
-    QJsonArray jsonArgs;
-    for (int i = 1; i < args.size(); ++i) {
-        jsonArgs.append(args.at(i));
+    const auto& target = page->target();
+    QJsonArray jsonArgs{target.connection_id, target.database, target.reference()};
+    for (const auto& value : values) {
+        jsonArgs.append(value);
     }
     BridgeClient::instance()->send_command(command, jsonArgs,
-        [this, successStatus, successTitle, errorTitle, silent](const QJsonObject& response) {
+        [this, page = QPointer<TablePageWidget>(page), successStatus, successTitle, errorTitle, silent](const QJsonObject& response) {
             if (status_progress_) {
                 status_progress_->hide();
             }
@@ -615,7 +645,9 @@ void MainWindow::run_write_command_async(
             const auto rowsAffected = data.isDouble() ? static_cast<int>(data.toDouble())
                 : data.isString() ? data.toString().toInt() : -1;
 
-            reload_current_table();
+            if (page) {
+                load_table_page(page);
+            }
 
             if (rowsAffected < 0) {
                 status_label_->setText(QString("%1 (database reloaded)").arg(successStatus));
@@ -649,10 +681,12 @@ void MainWindow::insert_current_row()
         return;
     }
     auto* tablePage = current_table_page();
-    if (tablePage) {
-        tablePage->data_widget()->prepare_for_model_reset();
+    if (!tablePage) {
+        status_label_->setText("No table selected");
+        return;
     }
-    auto* structureModel = tablePage ? tablePage->structure_widget()->structure_model() : nullptr;
+    tablePage->data_widget()->prepare_for_model_reset();
+    auto* structureModel = tablePage->structure_widget()->structure_model();
     const auto result = lith_dialogs::show_row_editor_dialog(
         this,
         {
@@ -669,7 +703,7 @@ void MainWindow::insert_current_row()
     }
     const auto valuesJson = QJsonDocument(result->values).toJson(QJsonDocument::Compact);
     run_write_command_async(
-        {"insert-row", current_connection_id_, current_database_, current_table_, QString::fromUtf8(valuesJson)},
+        tablePage, "insert-row", {QString::fromUtf8(valuesJson)},
         QString("Inserting into %1...").arg(current_table_),
         "Row inserted",
         "Insert Complete",
@@ -720,7 +754,7 @@ void MainWindow::edit_current_row()
     const auto changesJson = QJsonDocument(result->values).toJson(QJsonDocument::Compact);
     const auto keysJson = QJsonDocument(result->keys).toJson(QJsonDocument::Compact);
     run_write_command_async(
-        {"update-row", current_connection_id_, current_database_, current_table_, QString::fromUtf8(changesJson), QString::fromUtf8(keysJson)},
+        tablePage, "update-row", {QString::fromUtf8(changesJson), QString::fromUtf8(keysJson)},
         QString("Updating %1...").arg(current_table_),
         "Row updated",
         "Update Complete",
@@ -770,7 +804,7 @@ void MainWindow::duplicate_current_row()
     }
     const auto valuesJson = QJsonDocument(result->values).toJson(QJsonDocument::Compact);
     run_write_command_async(
-        {"insert-row", current_connection_id_, current_database_, current_table_, QString::fromUtf8(valuesJson)},
+        tablePage, "insert-row", {QString::fromUtf8(valuesJson)},
         QString("Duplicating row in %1...").arg(current_table_),
         "Row duplicated",
         "Duplicate Complete",
@@ -822,7 +856,7 @@ void MainWindow::delete_current_row()
     }
     const auto keysJson = QJsonDocument(keys).toJson(QJsonDocument::Compact);
     run_write_command_async(
-        {"delete-row", current_connection_id_, current_database_, current_table_, QString::fromUtf8(keysJson)},
+        tablePage, "delete-row", {QString::fromUtf8(keysJson)},
         QString("Deleting row from %1...").arg(current_table_),
         "Row deleted",
         "Delete Complete",
@@ -908,7 +942,7 @@ void MainWindow::commit_inline_edit(TablePageWidget* tablePage, int row)
     const auto changesJson = QJsonDocument(changes).toJson(QJsonDocument::Compact);
     const auto keysJson = QJsonDocument(keys).toJson(QJsonDocument::Compact);
     run_write_command_async(
-        {"update-row", tablePage->connection_id(), tablePage->database(), tablePage->table(), QString::fromUtf8(changesJson), QString::fromUtf8(keysJson)},
+        tablePage, "update-row", {QString::fromUtf8(changesJson), QString::fromUtf8(keysJson)},
         QString("Updating %1...").arg(tablePage->table()),
         "Row updated",
         "Update Complete",

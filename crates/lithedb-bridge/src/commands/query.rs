@@ -29,7 +29,7 @@ pub fn fetch_table(
             state.use_database(database).await?;
         }
         state
-            .load_table_data(database, table, page, page_size, order_by)
+            .load_table_data(database, &table.into(), page, page_size, order_by)
             .await
     })
 }

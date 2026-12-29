@@ -139,15 +139,15 @@ async fn mysql_row_crud_test() {
         .expect("create");
     let key = [cell("id", "int", "1")];
     let row = [cell("id", "int", "1"), cell("name", "varchar", "a")];
-    assert_eq!(driver.insert_row(table, &row).await, Ok(1));
+    assert_eq!(driver.insert_row(&table.into(), &row).await, Ok(1));
     let change = [cell("name", "varchar", "b")];
-    assert_eq!(driver.update_row(table, &change, &key).await, Ok(1));
+    assert_eq!(driver.update_row(&table.into(), &change, &key).await, Ok(1));
     let data = driver
-        .fetch_table_data(table, 0, 10, Some(("id", true)))
+        .fetch_table_data(&table.into(), 0, 10, Some(("id", true)))
         .await
         .expect("fetch");
     assert_eq!(data.rows[0][1].as_deref(), Some("b"));
-    assert_eq!(driver.delete_row(table, &key).await, Ok(1));
+    assert_eq!(driver.delete_row(&table.into(), &key).await, Ok(1));
     driver
         .execute_query(&format!("DROP TABLE {table}"))
         .await
@@ -192,7 +192,9 @@ async fn mysql_lists_columns_for_completion_test() {
         .list_all_columns("performance_schema")
         .await
         .expect("columns");
-    assert!(columns.contains(&("threads".to_string(), "THREAD_ID".to_string())));
+    assert!(columns
+        .iter()
+        .any(|c| c.table == "threads" && c.column == "THREAD_ID"));
 }
 
 #[tokio::test]
@@ -214,13 +216,13 @@ async fn mysql_reads_catalog_and_text_test() {
     let tables = driver.list_tables(&database).await.expect("tables");
     assert!(tables.contains(&table.to_string()), "{tables:?}");
     let columns = driver
-        .list_columns(&database, table)
+        .list_columns(&database, &table.into())
         .await
         .expect("columns");
     assert_eq!(columns[1].data_type, "varbinary(4)");
     assert!(columns[0].is_primary_key);
     let indexes = driver
-        .list_indexes(&database, table)
+        .list_indexes(&database, &table.into())
         .await
         .expect("indexes");
     assert!(indexes.iter().any(|i| i.columns == ["label"]));
@@ -237,7 +239,7 @@ async fn mysql_reads_catalog_and_text_test() {
         Some("tiếng Việt".to_string()),
     ];
     let page = driver
-        .fetch_table_data(table, 0, 10, None)
+        .fetch_table_data(&table.into(), 0, 10, None)
         .await
         .expect("page");
     assert_eq!(page.rows[0], expected);

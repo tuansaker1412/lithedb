@@ -13,7 +13,7 @@ impl SqliteDriver {
             .map_err(|e| e.to_string())
     }
 
-    pub(super) fn quote_ident(ident: &str) -> String {
+    pub(crate) fn quote_ident(ident: &str) -> String {
         format!("\"{}\"", ident.replace('"', "\"\""))
     }
 

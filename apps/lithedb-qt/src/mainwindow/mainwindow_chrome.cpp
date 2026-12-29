@@ -590,7 +590,9 @@ void MainWindow::refresh_schema()
         return;
     }
 
-    load_schema_for_connection(*connected_connection_ids_.begin());
+    const auto* selected = selected_connection_item();
+    const auto selectedId = selected ? selected->data(RoleConnectionId).toString() : QString();
+    load_schema_for_connection(is_connected(selectedId) ? selectedId : *connected_connection_ids_.begin());
 }
 
 void MainWindow::show_preferences_dialog()

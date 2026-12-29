@@ -248,24 +248,30 @@ QHash<QString, const SqlTable*> SqlEditor::tables_in_statement() const
     if (!schema_) {
         return found;
     }
+    // The bridge lists tables that need no schema first, so those win for a bare name.
     QHash<QString, const SqlTable*> known;
     for (const auto& table : schema_->tables) {
-        known.insert(table.name.toLower(), &table);
+        const auto name = table.name.toLower();
+        known.insert(table.schema.toLower() + '\n' + name, &table);
+        if (!known.contains(name)) {
+            known.insert(name, &table);
+        }
     }
     static const QRegularExpression reference(
-        R"re((?:\b(?:from|join|update|into|table)\b|,)\s*(?:[\w$]+\.)?([\w$]+|"[^"]+"|`[^`]+`)(?:\s+(?:as\s+)?([\w$]+))?)re",
+        R"re((?:\b(?:from|join|update|into|table)\b|,)\s*(?:([\w$]+|"[^"]+"|`[^`]+`)\.)?([\w$]+|"[^"]+"|`[^`]+`)(?:\s+(?:as\s+)?([\w$]+))?)re",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
     const auto statement = statement_around_cursor();
     auto matches = reference.globalMatch(statement);
     while (matches.hasNext()) {
         const auto match = matches.next();
-        const auto name = unquoted(match.captured(1)).toLower();
-        const auto* table = known.value(name);
+        const auto schema = unquoted(match.captured(1)).toLower();
+        const auto name = unquoted(match.captured(2)).toLower();
+        const auto* table = known.value(schema + '\n' + name, known.value(name));
         if (!table) {
             continue;
         }
         found.insert(name, table);
-        const auto alias = match.captured(2);
+        const auto alias = match.captured(3);
         if (!alias.isEmpty() && !sql_keywords().contains(alias.toUpper())) {
             found.insert(alias.toLower(), table);
         }
@@ -309,6 +315,7 @@ void SqlEditor::show_completions(bool requested)
     prefix_length_ = static_cast<int>(prefix.size());
     prefix_is_quoted_ = !match.captured(2).isEmpty();
 
+    qualified_names_.clear();
     QStringList completions;
     QSet<QString> seen;
     const auto add = [&](const QString& name) {
@@ -325,6 +332,11 @@ void SqlEditor::show_completions(bool requested)
                 add(column);
             }
         }
+        for (const auto& table : schema_ ? schema_->tables : QList<SqlTable>()) {
+            if (!table.schema.isEmpty() && table.schema.toLower() == qualifier) {
+                add(table.name);
+            }
+        }
     } else {
         for (const auto* table : tables) {
             for (const auto& column : table->columns) {
@@ -333,7 +345,18 @@ void SqlEditor::show_completions(bool requested)
         }
         if (schema_) {
             for (const auto& table : schema_->tables) {
-                add(table.name);
+                if (table.visible) {
+                    add(table.name);
+                }
+            }
+            for (const auto& table : schema_->tables) {
+                const auto name = table.schema + '.' + table.name;
+                const bool matches = name.startsWith(prefix, Qt::CaseInsensitive)
+                    || table.name.startsWith(prefix, Qt::CaseInsensitive);
+                if (!table.visible && !prefix_is_quoted_ && matches && completions.size() < MaxCompletions) {
+                    completions.append(name);
+                    qualified_names_.insert(name, quoted_if_needed(table.schema) + '.' + quoted_if_needed(table.name));
+                }
             }
         }
         if (!prefix_is_quoted_) {
@@ -368,6 +391,11 @@ void SqlEditor::insert_completion(const QString& completion)
     }
     auto cursor = textCursor();
     cursor.movePosition(QTextCursor::PreviousCharacter, QTextCursor::KeepAnchor, prefix_length_);
+    if (const auto qualified = qualified_names_.constFind(completion); qualified != qualified_names_.constEnd()) {
+        cursor.insertText(*qualified);
+        setTextCursor(cursor);
+        return;
+    }
     cursor.insertText(prefix_is_quoted_ || (keyword && !isName) ? completion : quoted_if_needed(completion));
     setTextCursor(cursor);
 }

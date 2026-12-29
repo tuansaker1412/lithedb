@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lithedb_core::config::connection::{ConnectionConfig, DriverType};
+use lithedb_core::db::catalog::{DbObject, ObjectKind};
 use lithedb_core::db::driver::{DatabaseDriver, QueryResult};
 use lithedb_core::db::registry::DriverRegistry;
-use lithedb_core::db::session::{run_cancellable, QueryError, QuerySession};
+use lithedb_core::db::session::{run_cancellable, run_changes, QueryError, QuerySession};
 use tokio::sync::watch;
 
 pub const MAX_ROWS: u64 = 1000;
@@ -60,4 +61,45 @@ pub async fn cancel_after(
         _ = cancel => unreachable!(),
     };
     (result, start.elapsed())
+}
+
+pub fn object(schema: &str, name: &str, kind: ObjectKind, detail: &str) -> DbObject {
+    DbObject {
+        schema: schema.to_string(),
+        name: name.to_string(),
+        kind,
+        detail: detail.to_string(),
+    }
+}
+
+/// Plans a change written as JSON, the way the bridge receives it.
+pub async fn plan(
+    driver: &dyn DatabaseDriver,
+    change: serde_json::Value,
+) -> Result<Vec<String>, String> {
+    let change = serde_json::from_value(change).expect("change");
+    driver.plan_change(&change).await
+}
+
+/// Runs statements as one schema change on a session of their own.
+pub async fn apply(
+    driver: &dyn DatabaseDriver,
+    statements: &[String],
+    transactional: bool,
+) -> Result<(), QueryError> {
+    let mut session = driver.open_session("").await.expect("session");
+    let (_sender, signal) = watch::channel(false);
+    run_changes(session.as_mut(), statements, transactional, signal).await
+}
+
+pub async fn change(
+    driver: &dyn DatabaseDriver,
+    transactional: bool,
+    change: serde_json::Value,
+) -> Vec<String> {
+    let statements = plan(driver, change).await.expect("plan");
+    apply(driver, &statements, transactional)
+        .await
+        .unwrap_or_else(|e| panic!("{statements:?}: {e:?}"));
+    statements
 }

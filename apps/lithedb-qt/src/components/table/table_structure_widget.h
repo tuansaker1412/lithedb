@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QList>
 #include <QWidget>
 
 class QLabel;
@@ -8,6 +9,7 @@ class QStandardItemModel;
 class QStackedWidget;
 class QTableView;
 class QToolButton;
+class QJsonObject;
 
 class TableStructureWidget : public QWidget
 {
@@ -24,11 +26,30 @@ public:
     QStackedWidget* index_stack() const;
     QLabel* status_label() const;
     QProgressBar* spinner() const;
+    /// Hides the actions that change the table, for example for a view.
+    void set_editable(bool editable);
 
 signals:
     void reloadRequested();
+    void viewDdlRequested();
+    void addColumnRequested();
+    /// Rows are passed on the way the bridge described them.
+    void editColumnRequested(const QJsonObject& column);
+    void dropColumnRequested(const QJsonObject& column);
+    void addForeignKeyRequested();
+    void dropForeignKeyRequested(const QJsonObject& foreignKey);
+    void addIndexRequested();
+    void dropIndexRequested(const QJsonObject& index);
 
 private:
+    using RowSignal = void (TableStructureWidget::*)(const QJsonObject&);
+    /// A section title with buttons. Buttons for a row are enabled while a row is selected.
+    QWidget* make_section_header(const QString& title);
+    void add_section_button(QWidget* header, const QString& text, const QString& name, void (TableStructureWidget::*signal)());
+    void add_row_button(QWidget* header, const QString& text, const QString& name, QTableView* grid, RowSignal signal);
+
+    QList<QWidget*> edit_buttons_;
+    bool editable_ = true;
     QTableView* columns_grid_ = nullptr;
     QStandardItemModel* structure_model_ = nullptr;
     QStandardItemModel* foreign_key_model_ = nullptr;

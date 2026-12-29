@@ -153,7 +153,8 @@ async fn sqlite_manual_commit_test() {
     run(s, "COMMIT").await.expect("commit");
     assert_eq!(s.transaction(), TransactionState::None);
     let columns = driver.list_all_columns("main").await.expect("columns");
-    assert_eq!(columns, [("t".to_string(), "id".to_string())]);
+    assert_eq!(columns.len(), 1);
+    assert_eq!((&*columns[0].table, &*columns[0].column), ("t", "id"));
 }
 
 #[tokio::test]

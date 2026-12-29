@@ -1,5 +1,7 @@
 #pragma once
 
+#include "../../models/table_target.h"
+
 #include <QWidget>
 
 class QLabel;
@@ -12,14 +14,9 @@ class TablePageWidget : public QWidget
     Q_OBJECT
 
 public:
-    TablePageWidget(
-        const QString& connectionId,
-        const QString& driver,
-        const QString& database,
-        const QString& table,
-        QWidget* parent = nullptr
-    );
+    explicit TablePageWidget(const lith_models::TableTarget& target, QWidget* parent = nullptr);
 
+    const lith_models::TableTarget& target() const;
     QString connection_id() const;
     QString driver() const;
     QString database() const;
@@ -32,10 +29,7 @@ public:
     TableStructureWidget* structure_widget() const;
 
 private:
-    QString connection_id_;
-    QString driver_;
-    QString database_;
-    QString table_;
+    lith_models::TableTarget target_;
     quint64 current_page_ = 0;
     QLabel* detail_label_ = nullptr;
     TableDataWidget* data_widget_ = nullptr;

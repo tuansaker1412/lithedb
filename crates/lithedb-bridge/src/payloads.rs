@@ -1,4 +1,5 @@
 use lithedb_core::config::connection::DriverType;
+use lithedb_core::db::driver::{ColumnInfo, ForeignKeyInfo, IndexInfo};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
@@ -20,6 +21,14 @@ pub struct SchemaDatabase {
 }
 
 #[derive(Serialize)]
+pub struct CompletionTable {
+    pub schema: String,
+    pub name: String,
+    pub visible: bool,
+    pub columns: Vec<String>,
+}
+
+#[derive(Serialize)]
 pub struct QueryResultPayload {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Option<String>>>,
@@ -35,6 +44,48 @@ pub struct StructurePayload {
     pub indexes: Vec<IndexPayload>,
 }
 
+impl StructurePayload {
+    pub fn new(
+        columns: Vec<ColumnInfo>,
+        foreign_keys: Vec<ForeignKeyInfo>,
+        indexes: Vec<IndexInfo>,
+    ) -> Self {
+        Self {
+            columns: columns
+                .into_iter()
+                .map(|c| ColumnInfoPayload {
+                    name: c.name,
+                    data_type: c.data_type,
+                    nullable: c.nullable,
+                    is_primary_key: c.is_primary_key,
+                    auto_increment: c.auto_increment,
+                    default_value: c.default_value,
+                })
+                .collect(),
+            foreign_keys: foreign_keys
+                .into_iter()
+                .map(|fk| ForeignKeyPayload {
+                    name: fk.name,
+                    column: fk.column,
+                    referenced_schema: fk.referenced_schema,
+                    referenced_table: fk.referenced_table,
+                    referenced_column: fk.referenced_column,
+                })
+                .collect(),
+            indexes: indexes
+                .into_iter()
+                .map(|i| IndexPayload {
+                    name: i.name,
+                    columns: i.columns,
+                    unique: i.unique,
+                    primary: i.primary,
+                    constraint: i.constraint,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct ColumnInfoPayload {
     pub name: String,
@@ -42,12 +93,14 @@ pub struct ColumnInfoPayload {
     pub nullable: bool,
     pub is_primary_key: bool,
     pub auto_increment: bool,
+    pub default_value: Option<String>,
 }
 
 #[derive(Serialize)]
 pub struct ForeignKeyPayload {
     pub name: String,
     pub column: String,
+    pub referenced_schema: String,
     pub referenced_table: String,
     pub referenced_column: String,
 }
@@ -58,6 +111,7 @@ pub struct IndexPayload {
     pub columns: Vec<String>,
     pub unique: bool,
     pub primary: bool,
+    pub constraint: bool,
 }
 
 #[derive(Deserialize)]

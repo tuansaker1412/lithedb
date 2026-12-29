@@ -1,9 +1,11 @@
 #include "connection_sidebar_widget.h"
 
+#include "../../models/connection_tree_roles.h"
 #include "../../ui_helpers.h"
 
 #include <QAbstractItemView>
 #include <QHBoxLayout>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -15,8 +17,11 @@
 #include <QMenu>
 #include <QAction>
 #include <QModelIndex>
+#include <QPersistentModelIndex>
 #include <QStandardItem>
 #include <QVBoxLayout>
+
+using namespace lith_models;
 
 ConnectionSidebarWidget::ConnectionSidebarWidget(QWidget* parent)
     : QWidget(parent)
@@ -90,11 +95,11 @@ ConnectionSidebarWidget::ConnectionSidebarWidget(QWidget* parent)
     linkRowLayout->addWidget(disconnect_button_);
 
     filter_edit_ = new QLineEdit(this);
-    filter_edit_->setPlaceholderText("Filter tables...");
+    filter_edit_->setPlaceholderText("Filter loaded objects...");
     filter_edit_->setClearButtonEnabled(true);
     filter_edit_->setObjectName("sidebarFilter");
-    filter_edit_->setToolTip("Type to filter tables by name");
-    filter_edit_->setWhatsThis("Type text here to filter the table list. Only tables containing your text will be shown. Press Escape to clear the filter.");
+    filter_edit_->setToolTip("Type to filter the objects of the branches you have opened");
+    filter_edit_->setWhatsThis("Type text here to filter the tree. Only objects in branches that have been opened are searched.");
     filter_edit_->setVisible(true);
 
     connection_tree_ = new QTreeView(this);
@@ -104,7 +109,7 @@ ConnectionSidebarWidget::ConnectionSidebarWidget(QWidget* parent)
     connection_tree_->setObjectName("connectionTree");
     connection_tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     connection_tree_->setAccessibleName(tr("Connection and table tree view"));
-    connection_tree_->setWhatsThis(tr("Navigate your saved connections, databases, and tables. Double-click a connection to connect, or double-click a table to browse its data."));
+    connection_tree_->setWhatsThis(tr("Navigate your saved connections, databases, and schema objects. Double-click a connection to connect, a table or view to browse its data, or another object to see its definition."));
     connection_model_ = new QStandardItemModel(this);
     connection_tree_->setModel(connection_model_);
 
@@ -180,53 +185,32 @@ void ConnectionSidebarWidget::set_connection_actions_enabled(bool hasSelection, 
     }
 }
 
+/// Hides what does not match and returns whether the item stays visible.
+bool ConnectionSidebarWidget::filter_item(QStandardItem* item, const QString& needle)
+{
+    QList<bool> matches;
+    for (int row = 0; row < item->rowCount(); ++row) {
+        matches.append(filter_item(item->child(row), needle));
+    }
+    const bool childMatches = matches.contains(true);
+    const auto index = item->index();
+    for (int row = 0; row < matches.size(); ++row) {
+        connection_tree_->setRowHidden(row, index, childMatches && !matches.at(row));
+    }
+    if (childMatches && !needle.isEmpty()) {
+        connection_tree_->expand(index);
+    }
+    const auto kind = item->data(RoleKind).toString();
+    const bool named = kind != "group" && kind != "placeholder";
+    return childMatches || (named && item->text().contains(needle, Qt::CaseInsensitive));
+}
+
 void ConnectionSidebarWidget::apply_schema_filter(const QString& text)
 {
-    const auto needle = text.trimmed().toLower();
-    auto* tree = connection_tree_;
-    if (!tree || !connection_model_) {
-        return;
-    }
-
-    if (needle.isEmpty()) {
-        for (int i = 0; i < connection_model_->rowCount(); ++i) {
-            auto* conn = connection_model_->item(i);
-            tree->setRowHidden(i, QModelIndex(), false);
-            for (int j = 0; j < conn->rowCount(); ++j) {
-                auto* db = conn->child(j);
-                tree->setRowHidden(j, conn->index(), false);
-                for (int k = 0; k < db->rowCount(); ++k) {
-                    tree->setRowHidden(k, db->index(), false);
-                }
-            }
-        }
-        return;
-    }
-
-    for (int i = 0; i < connection_model_->rowCount(); ++i) {
-        auto* conn = connection_model_->item(i);
-        bool connHasMatch = conn->text().toLower().contains(needle);
-        for (int j = 0; j < conn->rowCount(); ++j) {
-            auto* db = conn->child(j);
-            bool dbHasMatch = db->text().toLower().contains(needle);
-            for (int k = 0; k < db->rowCount(); ++k) {
-                auto* table = db->child(k);
-                const bool tableMatch = table->text().toLower().contains(needle);
-                tree->setRowHidden(k, db->index(), !tableMatch);
-                if (tableMatch) {
-                    dbHasMatch = true;
-                    connHasMatch = true;
-                }
-            }
-            tree->setRowHidden(j, conn->index(), !dbHasMatch);
-            if (dbHasMatch) {
-                tree->expand(db->index());
-            }
-        }
-        tree->setRowHidden(i, QModelIndex(), !connHasMatch);
-        if (connHasMatch) {
-            tree->expand(conn->index());
-        }
+    const auto needle = text.trimmed();
+    for (int row = 0; row < connection_model_->rowCount(); ++row) {
+        const bool visible = filter_item(connection_model_->item(row), needle);
+        connection_tree_->setRowHidden(row, QModelIndex(), !visible && !needle.isEmpty());
     }
 }
 
@@ -245,20 +229,20 @@ void ConnectionSidebarWidget::show_context_menu(const QPoint& pos)
         return;
     }
 
-    // Walk up to find the item and its kind
     auto* targetItem = item;
-    QString kind = targetItem->data(Qt::UserRole + 1).toString();
-
-    // For table items, walk up to find database parent
-    auto* walkItem = item;
-    while (walkItem && walkItem->data(Qt::UserRole + 1).toString() != "database" && walkItem->parent()) {
-        walkItem = walkItem->parent();
-    }
+    const auto kind = targetItem->data(RoleKind).toString();
 
     QMenu menu(this);
+    const auto add = [this, &menu, node = QPersistentModelIndex(index)](const QString& text, SchemaAction action) {
+        connect(menu.addAction(text), &QAction::triggered, this, [this, node, action]() {
+            if (node.isValid()) {
+                emit schemaActionRequested(action, node);
+            }
+        });
+    };
 
     if (kind == "connection") {
-        const auto connectionId = targetItem->data(Qt::UserRole + 2).toString();
+        const auto connectionId = targetItem->data(RoleConnectionId).toString();
         const bool canConnect = connect_button_ && connect_button_->isEnabled();
         const bool canDisconnect = disconnect_button_ && disconnect_button_->isEnabled();
         const bool isCancelMode = canDisconnect && disconnect_button_
@@ -296,29 +280,34 @@ void ConnectionSidebarWidget::show_context_menu(const QPoint& pos)
             emit createDatabaseRequested(connectionId);
         });
     } else if (kind == "database") {
-        auto connectionId = targetItem->data(Qt::UserRole + 2).toString();
-        auto databaseName = targetItem->data(Qt::UserRole + 3).toString();
-        auto* dropDbAction = menu.addAction("Drop Database...");
-        connect(dropDbAction, &QAction::triggered, this, [this, connectionId, databaseName]() {
-            emit dropDatabaseRequested(connectionId, databaseName);
-        });
-    } else if (kind == "table" && walkItem && walkItem->data(Qt::UserRole + 1).toString() == "database") {
-        auto* openAction = menu.addAction("Open Table");
-        connect(openAction, &QAction::triggered, this, [this, targetItem]() {
-            auto connectionId = targetItem->data(Qt::UserRole + 2).toString();
-            auto database = targetItem->data(Qt::UserRole + 3).toString();
-            auto table = targetItem->data(Qt::UserRole + 4).toString();
-            emit tableOpenRequested(connectionId, database, table);
-        });
-        
+        const auto connectionId = targetItem->data(RoleConnectionId).toString();
+        const auto databaseName = targetItem->data(RoleDatabase).toString();
+        if (targetItem->data(RoleDriver).toString() != "PostgreSQL") {
+            add(tr("New Table..."), SchemaAction::NewTable);
+        }
+        add(tr("Refresh"), SchemaAction::Refresh);
         menu.addSeparator();
-        
-        auto connectionId = walkItem->data(Qt::UserRole + 2).toString();
-        auto databaseName = walkItem->data(Qt::UserRole + 3).toString();
-        auto* dropDbAction = menu.addAction("Drop Database...");
+        auto* dropDbAction = menu.addAction(tr("Drop Database..."));
         connect(dropDbAction, &QAction::triggered, this, [this, connectionId, databaseName]() {
             emit dropDatabaseRequested(connectionId, databaseName);
         });
+    } else if (kind == "schema" || kind == "group") {
+        if (kind == "schema" || targetItem->data(RoleGroup).toString() == "tables") {
+            add(tr("New Table..."), SchemaAction::NewTable);
+        }
+        add(tr("Refresh"), SchemaAction::Refresh);
+    } else if (kind == "table") {
+        const auto objectKind = targetItem->data(RoleObject).toJsonObject().value("kind").toString();
+        add(objectKind.endsWith("view") ? tr("Open View") : tr("Open Table"), SchemaAction::Open);
+        add(tr("View DDL"), SchemaAction::ViewDdl);
+        if (objectKind == "table") {
+            menu.addSeparator();
+            add(tr("Rename Table..."), SchemaAction::RenameTable);
+            add(tr("Truncate Table..."), SchemaAction::TruncateTable);
+            add(tr("Drop Table..."), SchemaAction::DropTable);
+        }
+    } else if (kind == "object") {
+        add(tr("View DDL"), SchemaAction::ViewDdl);
     }
 
     if (!menu.isEmpty()) {

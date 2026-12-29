@@ -302,7 +302,9 @@ void MainWindow::refresh_completions(QueryEditorTabWidget* tab)
             schema->driver = pending->driver;
             for (const auto& value : response.value("data").toArray()) {
                 const auto object = value.toObject();
-                SqlTable table{object.value("name").toString(), {}};
+                SqlTable table{
+                    object.value("schema").toString(), object.value("name").toString(),
+                    object.value("visible").toBool(true), {}};
                 for (const auto& column : object.value("columns").toArray()) {
                     table.columns.append(column.toString());
                 }

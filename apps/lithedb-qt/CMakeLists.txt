@@ -73,10 +73,22 @@ qt_add_executable(lithedb-qt
     src/connection_dialog.h
     src/dialogs/about_dialog.cpp
     src/dialogs/about_dialog.h
+    src/dialogs/column_dialog.cpp
+    src/dialogs/column_dialog.h
+    src/dialogs/create_table_dialog.cpp
+    src/dialogs/create_table_dialog.h
+    src/dialogs/foreign_key_dialog.cpp
+    src/dialogs/foreign_key_dialog.h
     src/dialogs/history_dialog.cpp
     src/dialogs/history_dialog.h
+    src/dialogs/index_dialog.cpp
+    src/dialogs/index_dialog.h
     src/dialogs/preferences_dialog.cpp
     src/dialogs/preferences_dialog.h
+    src/dialogs/schema_change_dialog.cpp
+    src/dialogs/schema_change_dialog.h
+    src/dialogs/sql_preview_dialog.cpp
+    src/dialogs/sql_preview_dialog.h
     src/dialogs/shortcuts_dialog.cpp
     src/dialogs/shortcuts_dialog.h
     src/dialogs/create_database_dialog.cpp
@@ -88,6 +100,7 @@ qt_add_executable(lithedb-qt
     src/mainwindow/mainwindow_connections.cpp
     src/mainwindow/mainwindow_editor.cpp
     src/mainwindow/mainwindow_query.cpp
+    src/mainwindow/mainwindow_schema.cpp
     src/mainwindow/mainwindow_shared.cpp
     src/mainwindow/mainwindow_shared.h
     src/mainwindow/mainwindow_table.cpp
@@ -97,7 +110,9 @@ qt_add_executable(lithedb-qt
     src/models/query_tab_state.h
     src/models/result_table_model.cpp
     src/models/result_table_model.h
+    src/models/schema_action.h
     src/models/sql_completion.h
+    src/models/table_target.h
     src/row_editor_dialog.cpp
     src/row_editor_dialog.h
     src/resources.qrc

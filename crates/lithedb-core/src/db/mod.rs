@@ -1,3 +1,5 @@
+pub mod catalog;
+pub mod ddl;
 pub mod driver;
 pub mod mysql;
 pub mod postgres;

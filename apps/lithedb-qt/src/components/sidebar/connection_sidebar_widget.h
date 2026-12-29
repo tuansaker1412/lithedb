@@ -1,11 +1,15 @@
 #pragma once
 
+#include "../../models/schema_action.h"
+
 #include <QWidget>
 
 class QLineEdit;
+class QModelIndex;
 class QProgressBar;
 class QPushButton;
 class QStackedWidget;
+class QStandardItem;
 class QStandardItemModel;
 class QToolButton;
 class QTreeView;
@@ -40,9 +44,11 @@ signals:
     void disconnectRequested();
     void createDatabaseRequested(const QString& connectionId);
     void dropDatabaseRequested(const QString& connectionId, const QString& databaseName);
-    void tableOpenRequested(const QString& connectionId, const QString& database, const QString& table);
+    void schemaActionRequested(lith_models::SchemaAction action, const QModelIndex& index);
 
 private:
+    bool filter_item(QStandardItem* item, const QString& needle);
+
     QToolButton* refresh_button_ = nullptr;
     QToolButton* add_button_ = nullptr;
     QToolButton* edit_button_ = nullptr;

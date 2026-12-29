@@ -117,6 +117,18 @@ impl AppState {
             .map_err(|e| format!("join error: {e}"))?
     }
 
+    /// The configured database, or every database when the connection does not name one.
+    pub async fn list_visible_databases(&self) -> Result<Vec<String>, String> {
+        let (_, config) = self
+            .active_driver()
+            .ok_or_else(|| "not connected".to_string())?;
+        let file_based = config.driver == crate::config::connection::DriverType::SQLite;
+        if file_based || config.database.is_empty() {
+            return self.list_databases().await;
+        }
+        Ok(vec![config.database])
+    }
+
     pub async fn use_database(&self, database: &str) -> Result<(), String> {
         let (driver, _) = self
             .active_driver()

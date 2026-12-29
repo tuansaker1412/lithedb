@@ -49,6 +49,8 @@ private:
     QCompleter* completer_ = nullptr;
     QStringListModel* completion_model_ = nullptr;
     lith_models::SqlCompletionSchemaPtr schema_;
+    /// SQL for the offered tables that must be written with their schema.
+    QHash<QString, QString> qualified_names_;
     int prefix_length_ = 0;
     bool prefix_is_quoted_ = false;
 };

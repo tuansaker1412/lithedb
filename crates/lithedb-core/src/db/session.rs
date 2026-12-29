@@ -136,6 +136,48 @@ pub async fn run_cancellable(
     ))
 }
 
+/// Runs schema changes in order, each exactly once.
+///
+/// With `transactional` set they are one transaction, so either all of them apply or none.
+pub async fn run_changes(
+    session: &mut dyn QuerySession,
+    statements: &[String],
+    transactional: bool,
+    signal: watch::Receiver<bool>,
+) -> Result<(), QueryError> {
+    session.set_autocommit(!transactional).await?;
+    let mut result = Ok(());
+    for (index, sql) in statements.iter().enumerate() {
+        result = run_cancellable(session, sql, 0, signal.clone())
+            .await
+            .map(|_| ());
+        if let (Err(QueryError::Failed(message)), false, 1..) = (&result, transactional, index) {
+            result = Err(QueryError::Failed(format!(
+                "{message}\n\nThe first {index} of {} statements were already applied.",
+                statements.len()
+            )));
+        }
+        if result.is_err() {
+            break;
+        }
+    }
+    if !transactional {
+        return result;
+    }
+    if result.is_ok() {
+        result = if *signal.borrow() {
+            Err(QueryError::Cancelled("Cancelled".to_string()))
+        } else {
+            session.run("COMMIT", 0).await.map(|_| ())
+        };
+    }
+    let lost = matches!(result, Err(QueryError::ConnectionLost(_)));
+    if result.is_err() && !lost && session.transaction() != TransactionState::None {
+        session.run("ROLLBACK", 0).await?;
+    }
+    result
+}
+
 fn skip_line(chars: &mut impl Iterator<Item = char>) {
     for next in chars.by_ref() {
         if next == '\n' {

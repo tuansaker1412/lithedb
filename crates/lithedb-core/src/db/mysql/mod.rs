@@ -12,6 +12,11 @@ pub(super) use super::driver::{
 pub(super) use super::session::{QueryError, QuerySession};
 pub(super) use crate::config::settings;
 
+use super::catalog::{CompletionColumn, DbObject, ObjectGroup, TableRef};
+use super::ddl::{quote_table, ColumnDefinition, SchemaChange};
+use crate::config::connection::DriverType;
+
+mod catalog;
 mod pool;
 mod session;
 mod value;
@@ -96,7 +101,28 @@ impl DatabaseDriver for MySqlDriver {
         Ok(rows.iter().filter_map(|r| Self::text(r, 0)).collect())
     }
 
-    async fn list_columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
+    async fn list_objects(
+        &self,
+        database: &str,
+        _schema: &str,
+        group: ObjectGroup,
+    ) -> Result<Vec<DbObject>, String> {
+        self.catalog_objects(database, group).await
+    }
+
+    async fn object_ddl(&self, object: &DbObject) -> Result<String, String> {
+        self.catalog_ddl(object).await
+    }
+
+    async fn plan_change(&self, change: &SchemaChange) -> Result<Vec<String>, String> {
+        self.plan(change).await
+    }
+
+    async fn list_columns(
+        &self,
+        database: &str,
+        table: &TableRef,
+    ) -> Result<Vec<ColumnInfo>, String> {
         let pool = self.get_pool().await?;
         let rows = sqlx::query(
             r#"
@@ -112,43 +138,40 @@ impl DatabaseDriver for MySqlDriver {
             "#,
         )
         .bind(database)
-        .bind(table)
+        .bind(&table.name)
         .fetch_all(&pool)
         .await
         .map_err(|e| e.to_string())?;
 
+        // information_schema prints defaults without quotes, so 'a' and a look the same there.
+        // Views have no such definition and no defaults of their own.
+        let create = self.create_table_sql(table).await.unwrap_or_default();
         Ok(rows
             .iter()
-            .map(|r| ColumnInfo {
-                name: Self::text(r, 0).unwrap_or_default(),
-                data_type: Self::text(r, 1).unwrap_or_default(),
-                nullable: r.try_get::<bool, _>(2).unwrap_or(false),
-                is_primary_key: r.try_get::<bool, _>(3).unwrap_or(false),
-                auto_increment: r.try_get::<bool, _>(4).unwrap_or(false),
+            .map(|r| {
+                let name = Self::text(r, 0).unwrap_or_default();
+                let data_type = Self::text(r, 1).unwrap_or_default();
+                ColumnInfo {
+                    default_value: ColumnDefinition::find(&create, &name, &data_type)
+                        .and_then(|d| d.default_value().map(str::to_string)),
+                    name,
+                    data_type,
+                    nullable: r.try_get::<bool, _>(2).unwrap_or(false),
+                    is_primary_key: r.try_get::<bool, _>(3).unwrap_or(false),
+                    auto_increment: r.try_get::<bool, _>(4).unwrap_or(false),
+                }
             })
             .collect())
     }
 
-    async fn list_all_columns(&self, database: &str) -> Result<Vec<(String, String)>, String> {
-        let pool = self.get_pool().await?;
-        let rows = sqlx::query(
-            "SELECT table_name, column_name FROM information_schema.columns \
-             WHERE table_schema = ? ORDER BY table_name, ordinal_position LIMIT 50000",
-        )
-        .bind(database)
-        .fetch_all(&pool)
-        .await
-        .map_err(|e| e.to_string())?;
-        Ok(rows
-            .iter()
-            .filter_map(|r| Some((Self::text(r, 0)?, Self::text(r, 1)?)))
-            .collect())
+    async fn list_all_columns(&self, database: &str) -> Result<Vec<CompletionColumn>, String> {
+        self.catalog_completions(database).await
     }
 
     async fn list_foreign_keys(
         &self,
         database: &str,
-        table: &str,
+        table: &TableRef,
     ) -> Result<Vec<ForeignKeyInfo>, String> {
         let pool = self.get_pool().await?;
         let rows = sqlx::query(
@@ -156,6 +179,7 @@ impl DatabaseDriver for MySqlDriver {
             SELECT
                 constraint_name,
                 column_name,
+                IF(referenced_table_schema = table_schema, '', referenced_table_schema),
                 referenced_table_name,
                 referenced_column_name
             FROM information_schema.key_column_usage
@@ -166,7 +190,7 @@ impl DatabaseDriver for MySqlDriver {
             "#,
         )
         .bind(database)
-        .bind(table)
+        .bind(&table.name)
         .fetch_all(&pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -176,13 +200,18 @@ impl DatabaseDriver for MySqlDriver {
             .map(|r| ForeignKeyInfo {
                 name: Self::text(r, 0).unwrap_or_default(),
                 column: Self::text(r, 1).unwrap_or_default(),
-                referenced_table: Self::text(r, 2).unwrap_or_default(),
-                referenced_column: Self::text(r, 3).unwrap_or_default(),
+                referenced_schema: Self::text(r, 2).unwrap_or_default(),
+                referenced_table: Self::text(r, 3).unwrap_or_default(),
+                referenced_column: Self::text(r, 4).unwrap_or_default(),
             })
             .collect())
     }
 
-    async fn list_indexes(&self, database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
+    async fn list_indexes(
+        &self,
+        database: &str,
+        table: &TableRef,
+    ) -> Result<Vec<IndexInfo>, String> {
         let pool = self.get_pool().await?;
         let rows = sqlx::query(
             r#"
@@ -198,7 +227,7 @@ impl DatabaseDriver for MySqlDriver {
             "#,
         )
         .bind(database)
-        .bind(table)
+        .bind(&table.name)
         .fetch_all(&pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -215,6 +244,7 @@ impl DatabaseDriver for MySqlDriver {
                     columns: vec![column],
                     unique: non_unique == 0,
                     primary: name == "PRIMARY",
+                    constraint: false,
                 }),
             }
         }
@@ -245,7 +275,7 @@ impl DatabaseDriver for MySqlDriver {
 
     async fn fetch_table_data(
         &self,
-        table: &str,
+        table: &TableRef,
         offset: u64,
         limit: u64,
         order_by: Option<(&str, bool)>,
@@ -263,10 +293,11 @@ impl DatabaseDriver for MySqlDriver {
         let pool = self.get_pool().await?;
         let meta = sqlx::query(
             "SELECT column_name, data_type FROM information_schema.columns \
-             WHERE table_schema = DATABASE() AND table_name = ? \
+             WHERE table_schema = COALESCE(NULLIF(?, ''), DATABASE()) AND table_name = ? \
              ORDER BY ordinal_position",
         )
-        .bind(table)
+        .bind(&table.schema)
+        .bind(&table.name)
         .fetch_all(&pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -310,7 +341,7 @@ impl DatabaseDriver for MySqlDriver {
         let sql = format!(
             "SELECT {} FROM {}{} LIMIT {} OFFSET {}",
             select_list,
-            Self::quote_ident(table),
+            quote_table(&DriverType::MySQL, table),
             order_clause,
             limit,
             offset
@@ -319,7 +350,7 @@ impl DatabaseDriver for MySqlDriver {
         self.execute_query(&sql).await
     }
 
-    async fn insert_row(&self, table: &str, values: &[CellValue]) -> Result<u64, String> {
+    async fn insert_row(&self, table: &TableRef, values: &[CellValue]) -> Result<u64, String> {
         if values.is_empty() {
             return Err("no values to insert".to_string());
         }
@@ -340,7 +371,7 @@ impl DatabaseDriver for MySqlDriver {
             .join(", ");
         let sql = format!(
             "INSERT INTO {} ({}) VALUES ({})",
-            Self::quote_ident(table),
+            quote_table(&DriverType::MySQL, table),
             cols,
             placeholders
         );
@@ -356,7 +387,7 @@ impl DatabaseDriver for MySqlDriver {
 
     async fn update_row(
         &self,
-        table: &str,
+        table: &TableRef,
         changes: &[CellValue],
         keys: &[CellValue],
     ) -> Result<u64, String> {
@@ -393,7 +424,7 @@ impl DatabaseDriver for MySqlDriver {
             .join(" AND ");
         let sql = format!(
             "UPDATE {} SET {} WHERE {}",
-            Self::quote_ident(table),
+            quote_table(&DriverType::MySQL, table),
             set_clause,
             where_clause
         );
@@ -412,7 +443,7 @@ impl DatabaseDriver for MySqlDriver {
         Ok(done.rows_affected())
     }
 
-    async fn delete_row(&self, table: &str, keys: &[CellValue]) -> Result<u64, String> {
+    async fn delete_row(&self, table: &TableRef, keys: &[CellValue]) -> Result<u64, String> {
         if keys.is_empty() {
             return Err("no key to identify the row".to_string());
         }
@@ -432,7 +463,7 @@ impl DatabaseDriver for MySqlDriver {
             .join(" AND ");
         let sql = format!(
             "DELETE FROM {} WHERE {}",
-            Self::quote_ident(table),
+            quote_table(&DriverType::MySQL, table),
             where_clause
         );
         let mut query = sqlx::query(&sql);

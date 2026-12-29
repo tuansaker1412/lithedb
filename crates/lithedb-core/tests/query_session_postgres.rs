@@ -235,7 +235,7 @@ async fn postgres_results_match_table_view_for_every_type_test() {
     // Casting to text, as the table view does, trims char padding and adds /32 to single
     // addresses, so the sample values avoid both.
     let view = driver
-        .fetch_table_data("lithedb_types_test", 0, 10, None)
+        .fetch_table_data(&"lithedb_types_test".into(), 0, 10, None)
         .await
         .expect("table view");
     let query = run("SELECT * FROM lithedb_types_test").await;
