@@ -33,6 +33,7 @@ ShortcutsDialog::ShortcutsDialog(QWidget* parent)
         {"Ctrl+T", "New query tab"},
         {"Ctrl+W", "Close query tab"},
         {"Ctrl+Enter", "Run query"},
+        {"Ctrl+.", "Stop running query"},
         {"Ctrl+R", "Refresh schema"},
         {"Ctrl+Shift+C", "New connection"},
         {"Ctrl+F", "Focus sidebar filter"},

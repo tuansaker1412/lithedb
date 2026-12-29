@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 
 pub use crate::config::connection::{ConnectionConfig, DriverType};
+use crate::db::session::QuerySession;
 
 #[derive(Debug, Clone)]
 pub struct ColumnInfo {
@@ -106,6 +107,8 @@ pub trait DatabaseDriver: Send + Sync {
     ) -> Result<Vec<ForeignKeyInfo>, String>;
     async fn list_indexes(&self, database: &str, table: &str) -> Result<Vec<IndexInfo>, String>;
     async fn execute_query(&self, sql: &str) -> Result<QueryResult, String>;
+    /// Opens a dedicated connection to `database`, or to the configured one when empty.
+    async fn open_session(&self, database: &str) -> Result<Box<dyn QuerySession>, String>;
     async fn fetch_table_data(
         &self,
         table: &str,

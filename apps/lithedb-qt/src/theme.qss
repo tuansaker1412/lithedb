@@ -609,6 +609,14 @@ QWidget#topRightCornerHint {
     border-bottom: none;
 }
 
+QLabel#noticeBanner {
+    color: __LITHEDB_TEXT_SECONDARY__;
+    padding: 6px 10px;
+    background: __LITHEDB_SURFACE_ALT_BG__;
+    border: 1px solid __LITHEDB_FIELD_BORDER__;
+    border-radius: 6px;
+}
+
 QLabel#dangerBanner {
     color: __LITHEDB_DANGER_TEXT__;
     font-weight: bold;

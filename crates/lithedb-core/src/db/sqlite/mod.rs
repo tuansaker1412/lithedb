@@ -1,5 +1,4 @@
 pub(super) use std::sync::Arc;
-pub(super) use std::time::Instant;
 
 pub(super) use async_trait::async_trait;
 pub(super) use futures_util::TryStreamExt;
@@ -11,14 +10,17 @@ pub(super) use tokio::sync::Mutex;
 pub(super) use super::driver::{
     CellValue, ColumnInfo, ConnectionConfig, DatabaseDriver, ForeignKeyInfo, IndexInfo, QueryResult,
 };
+pub(super) use super::session::{QueryError, QuerySession};
 pub(super) use crate::config::settings;
 
 mod pool;
+mod session;
 mod value;
 
 #[derive(Default)]
 pub struct SqliteDriver {
     pool: Arc<Mutex<Option<SqlitePool>>>,
+    options: Arc<Mutex<Option<SqliteConnectOptions>>>,
 }
 
 impl SqliteDriver {
@@ -56,12 +58,14 @@ impl DatabaseDriver for SqliteDriver {
     }
 
     async fn connect(&self, config: &ConnectionConfig) -> Result<(), String> {
+        let options = Self::connect_options(config)?;
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect_with(Self::connect_options(config)?)
+            .connect_with(options.clone())
             .await
             .map_err(|e| e.to_string())?;
         *self.pool.lock().await = Some(pool);
+        *self.options.lock().await = Some(options);
         Ok(())
     }
 
@@ -69,6 +73,7 @@ impl DatabaseDriver for SqliteDriver {
         if let Some(pool) = self.pool.lock().await.take() {
             pool.close().await;
         }
+        *self.options.lock().await = None;
     }
 
     async fn list_databases(&self) -> Result<Vec<String>, String> {
@@ -182,51 +187,21 @@ impl DatabaseDriver for SqliteDriver {
 
     async fn execute_query(&self, sql: &str) -> Result<QueryResult, String> {
         let pool = self.get_pool().await?;
-        let start = Instant::now();
-        let max_rows = settings::max_query_rows();
-        let mut stream = sqlx::query(sql).fetch(&pool);
-        let mut columns: Vec<String> = Vec::new();
-        let mut rows: Vec<Vec<Option<String>>> = Vec::new();
-        let mut truncated = false;
+        let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+        session::run_statement(&mut conn, sql, settings::max_query_rows())
+            .await
+            .map_err(QueryError::into_message)
+    }
 
-        loop {
-            match stream.try_next().await {
-                Ok(Some(row)) => {
-                    if columns.is_empty() {
-                        columns = row.columns().iter().map(|c| c.name().to_string()).collect();
-                    }
-                    if rows.len() as u64 >= max_rows {
-                        truncated = true;
-                        break;
-                    }
-                    rows.push(Self::row_to_strings(&row));
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    drop(stream);
-                    let done = sqlx::query(sql)
-                        .execute(&pool)
-                        .await
-                        .map_err(|e| e.to_string())?;
-                    return Ok(QueryResult {
-                        columns: Vec::new(),
-                        rows: Vec::new(),
-                        rows_affected: done.rows_affected(),
-                        execution_time_ms: start.elapsed().as_millis(),
-                        truncated: false,
-                    });
-                }
-            }
-        }
-
-        let rows_affected = rows.len() as u64;
-        Ok(QueryResult {
-            columns,
-            rows,
-            rows_affected,
-            execution_time_ms: start.elapsed().as_millis(),
-            truncated,
-        })
+    async fn open_session(&self, _database: &str) -> Result<Box<dyn QuerySession>, String> {
+        let options = self
+            .options
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "not connected".to_string())?;
+        let session = session::SqliteSession::open(options).await?;
+        Ok(Box::new(session))
     }
 
     async fn fetch_table_data(

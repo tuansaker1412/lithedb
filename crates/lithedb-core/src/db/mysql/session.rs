@@ -1,0 +1,117 @@
+use super::*;
+
+use sqlx::mysql::{MySqlConnection, MySqlDatabaseError};
+use sqlx::{ConnectOptions, Connection, Executor, Statement};
+
+use crate::db::session::{
+    collect_rows, first_keyword, is_plain_read, QueryCanceller, QueryError, QuerySession,
+};
+
+const ER_UNSUPPORTED_PS: u16 = 1295;
+
+pub(super) struct MySqlSession {
+    conn: MySqlConnection,
+    canceller: Arc<MySqlCanceller>,
+}
+
+struct MySqlCanceller {
+    options: MySqlConnectOptions,
+    connection_id: u64,
+}
+
+#[async_trait]
+impl QueryCanceller for MySqlCanceller {
+    async fn cancel(&self) -> Result<(), String> {
+        let mut conn = self.options.connect().await.map_err(|e| e.to_string())?;
+        let sql = format!("KILL QUERY {}", self.connection_id);
+        conn.execute(sql.as_str())
+            .await
+            .map_err(|e| e.to_string())?;
+        let _ = conn.close().await;
+        Ok(())
+    }
+}
+
+impl MySqlSession {
+    pub(super) async fn open(options: MySqlConnectOptions) -> Result<Self, String> {
+        let mut conn = options.connect().await.map_err(|e| e.to_string())?;
+        let connection_id = sqlx::query_scalar::<_, u64>("SELECT CONNECTION_ID()")
+            .fetch_one(&mut conn)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            conn,
+            canceller: Arc::new(MySqlCanceller {
+                options,
+                connection_id,
+            }),
+        })
+    }
+}
+
+#[async_trait]
+impl QuerySession for MySqlSession {
+    async fn run(&mut self, sql: &str, max_rows: u64) -> Result<QueryResult, QueryError> {
+        if first_keyword(sql) == "use" {
+            return Err(QueryError::Failed(
+                "USE is not supported here. Pick the database from the Database list.".to_string(),
+            ));
+        }
+        let canceller =
+            is_plain_read(sql).then_some(self.canceller.as_ref() as &dyn QueryCanceller);
+        run_statement(&mut self.conn, sql, max_rows, Some(canceller)).await
+    }
+
+    async fn ping(&mut self) -> Result<(), String> {
+        self.conn.ping().await.map_err(|e| e.to_string())
+    }
+
+    fn canceller(&self) -> Arc<dyn QueryCanceller> {
+        self.canceller.clone()
+    }
+
+    async fn close(self: Box<Self>) {
+        let _ = self.conn.close().await;
+    }
+}
+
+pub(super) async fn run_statement(
+    conn: &mut MySqlConnection,
+    sql: &str,
+    max_rows: u64,
+    stop: Option<Option<&dyn QueryCanceller>>,
+) -> Result<QueryResult, QueryError> {
+    conn.clear_cached_statements().await?;
+    // Statements such as START TRANSACTION cannot be prepared. The server rejects them
+    // before running anything, so sending them as plain text does not run them twice.
+    let (columns, plain_text) = match (&mut *conn).prepare(sql).await {
+        Ok(statement) => (
+            statement
+                .columns()
+                .iter()
+                .map(|c| c.name().to_string())
+                .collect(),
+            false,
+        ),
+        Err(sqlx::Error::Database(error))
+            if error
+                .try_downcast_ref::<MySqlDatabaseError>()
+                .is_some_and(|e| e.number() == ER_UNSUPPORTED_PS) =>
+        {
+            (Vec::new(), true)
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let stream = if plain_text {
+        (&mut *conn).fetch_many(sql)
+    } else {
+        (&mut *conn).fetch_many(sqlx::query(sql))
+    };
+    Ok(collect_rows!(
+        stream,
+        columns,
+        max_rows,
+        MySqlDriver::row_to_strings,
+        stop
+    ))
+}

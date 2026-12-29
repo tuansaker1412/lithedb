@@ -10,7 +10,7 @@ pub fn execute_query(
 ) -> Result<QueryResult, String> {
     with_connected_state(connection_id, |state, _| async move {
         if !database.is_empty() {
-            let _ = state.use_database(database).await;
+            state.use_database(database).await?;
         }
         state.execute_query(sql).await
     })
@@ -26,7 +26,7 @@ pub fn fetch_table(
 ) -> Result<QueryResult, String> {
     with_connected_state(connection_id, |state, _| async move {
         if !database.is_empty() {
-            let _ = state.use_database(database).await;
+            state.use_database(database).await?;
         }
         state
             .load_table_data(database, table, page, page_size, order_by)

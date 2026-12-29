@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QShortcut>
@@ -36,6 +37,22 @@
 using namespace lith_mainwindow;
 using namespace lith_models;
 
+namespace {
+
+QString row_count_text(qint64 count)
+{
+    return count == 1 ? QStringLiteral("1 row") : QStringLiteral("%1 rows").arg(count);
+}
+
+QString duration_text(qint64 milliseconds)
+{
+    return milliseconds < 1000
+        ? QStringLiteral("%1 ms").arg(milliseconds)
+        : QStringLiteral("%1 s").arg(milliseconds / 1000.0, 0, 'f', 2);
+}
+
+} // namespace
+
 void MainWindow::create_query_tab(const QString& title)
 {
     const auto resolvedTitle = title.isEmpty()
@@ -49,6 +66,11 @@ void MainWindow::create_query_tab(const QString& title)
 
     connect(page->run_button(), &QPushButton::clicked, this, [this, page]() { execute_query_for_page(page); });
     connect(page->connection_combo(), &QComboBox::currentIndexChanged, this, [this](int) { refresh_query_database_dropdowns(); });
+
+    connect(page->stop_button(), &QPushButton::clicked, this, [this, page]() { stop_query_for_page(page); });
+
+    auto* stopShortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Period), page);
+    connect(stopShortcut, &QShortcut::activated, this, [this, page]() { stop_query_for_page(page); });
 
     auto* shortcut = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Return), page);
     connect(shortcut, &QShortcut::activated, this, [this, page]() { execute_query_for_page(page); });
@@ -110,6 +132,10 @@ void MainWindow::remove_query_tab_page(QWidget* page)
         }
     }
     
+    if (queryTab) {
+        BridgeClient::instance()->send_command("close-session", {queryTab->session_id()}, nullptr);
+    }
+
     const auto it = std::find_if(
         query_tab_states_.begin(),
         query_tab_states_.end(),
@@ -139,7 +165,7 @@ void MainWindow::reorder_query_tabs(int from, int to)
 void MainWindow::execute_query_for_page(QWidget* page)
 {
     auto* tab = query_tab_for_page(page);
-    if (!tab) {
+    if (!tab || tab->is_running()) {
         return;
     }
 
@@ -163,8 +189,8 @@ void MainWindow::execute_query_for_page(QWidget* page)
         return;
     }
 
-    const auto key = QString("query:%1:%2:%3")
-        .arg(connectionId, database, QString::fromUtf8(QCryptographicHash::hash(sql.toUtf8(), QCryptographicHash::Sha1).toHex()));
+    const auto key = QString("query:%1:%2:%3:%4")
+        .arg(tab->session_id(), connectionId, database, QString::fromUtf8(QCryptographicHash::hash(sql.toUtf8(), QCryptographicHash::Sha1).toHex()));
     QueryResultWidget* resultPage = nullptr;
     for (int i = 0; i < data_tabs_->count(); ++i) {
         auto* widget = qobject_cast<QueryResultWidget*>(data_tabs_->widget(i));
@@ -195,56 +221,79 @@ void MainWindow::execute_query_for_page(QWidget* page)
     if (status_progress_) {
         status_progress_->show();
     }
+    ++running_query_count_;
     tab->status_label()->setText("Running...");
-    tab->run_button()->setEnabled(false);
-    tab->spinner()->show();
-    resultPage->spinner()->show();
-    resultPage->stack()->setCurrentIndex(0);
-    resultPage->status_label()->setText("Loading...");
+    tab->set_running(true);
+    resultPage->show_loading();
     data_stack_->setCurrentIndex(1);
 
-    BridgeClient::instance()->send_command("execute-query", {connectionId, database, sql},
-        [this, page, resultPage](const QJsonObject& response) {
-            if (status_progress_) {
+    // Either tab may be closed while the query is still running.
+    const QPointer<QueryEditorTabWidget> editorTab(tab);
+    const QPointer<QueryResultWidget> resultTab(resultPage);
+    BridgeClient::instance()->send_command("execute-query", {connectionId, database, sql, tab->session_id()},
+        [this, editorTab, resultTab](const QJsonObject& response) {
+            --running_query_count_;
+            if (status_progress_ && running_query_count_ == 0) {
                 status_progress_->hide();
             }
-            auto* currentTab = query_tab_for_page(page);
-            if (currentTab) {
-                currentTab->run_button()->setEnabled(true);
-                currentTab->spinner()->hide();
+            if (editorTab) {
+                editorTab->set_running(false);
             }
-            resultPage->spinner()->hide();
-            if (response.contains("error")) {
-                const auto err = response.value("error").toString();
-                QMessageBox::warning(this, "Query Failed", err.isEmpty() ? "Query failed" : err);
-                if (currentTab) {
-                    currentTab->status_label()->setText("Query failed");
+            const auto report = [this, editorTab](const QString& message) {
+                status_label_->setText(message);
+                if (editorTab) {
+                    editorTab->status_label()->setText(message);
                 }
-                resultPage->status_label()->setText("Query failed");
+            };
+
+            if (response.contains("error")) {
+                const bool cancelled = response.value("cancelled").toBool();
+                const auto error = response.value("error").toString();
+                const auto summary = cancelled ? QStringLiteral("Query stopped") : QStringLiteral("Query failed");
+                report(summary);
+                if (resultTab) {
+                    resultTab->show_message(
+                        summary, cancelled ? tr("The query was stopped before it finished.") : error, summary);
+                } else if (!cancelled) {
+                    QMessageBox::warning(this, "Query Failed", error);
+                }
                 return;
             }
+
             const auto data = response.value("data").toObject();
-            auto* model = resultPage->model();
             const auto columns = data.value("columns").toArray();
             const auto rows = data.value("rows").toArray();
-            model->setFromQueryPayload(columns, rows, true);
-            const int totalRows = rows.size();
-            resultPage->stack()->setCurrentIndex(totalRows == 0 ? 1 : 2);
-            resultPage->status_label()->setText(QString("%1 rows").arg(totalRows));
-            data_stack_->setCurrentIndex(1);
-            status_label_->setText(QString("Query returned %1 rows").arg(totalRows));
-            if (currentTab) {
-                currentTab->status_label()->setText(QString("%1 rows").arg(totalRows));
+            const bool truncated = data.value("truncated").toBool();
+            const auto duration = duration_text(data.value("execution_time_ms").toInteger());
+            const bool returnsRows = !columns.isEmpty();
+            const auto count = returnsRows
+                ? (truncated ? QStringLiteral("First %1").arg(row_count_text(rows.size())) : row_count_text(rows.size()))
+                : QStringLiteral("%1 affected").arg(row_count_text(data.value("rows_affected").toInteger()));
+            const auto summary = QStringLiteral("%1 in %2").arg(count, duration);
+            report(summary);
+            if (!resultTab) {
+                return;
             }
-            if (model->isProgressivelyLoading()) {
-                connect(model, &ResultTableModel::progressiveLoadFinished, resultPage,
-                    [resultPage, totalRows]() {
-                        resultPage->status_label()->setText(QString("%1 rows").arg(totalRows));
-                    },
-                    static_cast<Qt::ConnectionType>(Qt::SingleShotConnection));
+            resultTab->model()->setFromQueryPayload(columns, rows, true);
+            if (returnsRows) {
+                resultTab->show_rows(static_cast<int>(rows.size()), summary, truncated);
+            } else {
+                resultTab->show_message(tr("Statement completed"), summary, summary);
             }
         }
     );
+}
+
+void MainWindow::stop_query_for_page(QWidget* page)
+{
+    auto* tab = query_tab_for_page(page);
+    if (!tab || !tab->is_running()) {
+        return;
+    }
+    tab->stop_button()->setEnabled(false);
+    tab->status_label()->setText("Stopping...");
+    status_label_->setText("Stopping query...");
+    BridgeClient::instance()->send_command("cancel-query", {tab->session_id()}, nullptr);
 }
 
 void MainWindow::copy_query_result_cell(QueryResultWidget* widget)

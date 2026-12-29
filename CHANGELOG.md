@@ -4,6 +4,21 @@ All notable changes to this project should be documented in this file.
 
 The format is intentionally lightweight and release-oriented.
 
+## [Unreleased]
+
+### Added
+
+- Stop button (`Ctrl+.`) that cancels only the query running in the current tab
+- Each SQL tab keeps its own database session, so temporary tables and `BEGIN`/`COMMIT` work across runs
+- Query results show affected rows, run time, and a notice when only the first rows are loaded
+
+### Fixed
+
+- A failing SQL statement was sent to the server a second time
+- SQL could run on the wrong database when switching databases failed
+- One slow query blocked every other tab and connection
+- Possible crash when closing a tab while its query or table was still loading
+
 ## [1.0.3] - 2026-07-08
 
 ### Added

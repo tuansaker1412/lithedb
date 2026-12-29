@@ -12,10 +12,12 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStyle>
+#include <QUuid>
 #include <QVBoxLayout>
 
 QueryEditorTabWidget::QueryEditorTabWidget(QWidget* parent)
     : QWidget(parent)
+    , session_id_(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -36,6 +38,17 @@ QueryEditorTabWidget::QueryEditorTabWidget(QWidget* parent)
     );
     run_button_->setAccessibleName(tr("Run query"));
     run_button_->setWhatsThis(tr("Execute the SQL query in the editor against the selected connection and database. Shortcut: Ctrl+Enter"));
+
+    stop_button_ = lith_ui::make_pill_button(
+        "Stop",
+        "media-playback-stop-symbolic",
+        QStyle::SP_MediaStop,
+        "pillButton",
+        "Stop the running query (Ctrl+.)"
+    );
+    stop_button_->setAccessibleName(tr("Stop query"));
+    stop_button_->setWhatsThis(tr("Cancel the query that is running in this tab. Other tabs and connections are not affected. Shortcut: Ctrl+."));
+    stop_button_->setEnabled(false);
 
     auto* connectionLabel = new QLabel("Connection", toolbar);
     connectionLabel->setObjectName("fieldCaption");
@@ -61,6 +74,7 @@ QueryEditorTabWidget::QueryEditorTabWidget(QWidget* parent)
     spinner_->hide();
 
     toolbarLayout->addWidget(run_button_);
+    toolbarLayout->addWidget(stop_button_);
     toolbarLayout->addSpacing(4);
     toolbarLayout->addWidget(connectionLabel);
     toolbarLayout->addWidget(connection_combo_);
@@ -95,5 +109,16 @@ QComboBox* QueryEditorTabWidget::connection_combo() const { return connection_co
 QComboBox* QueryEditorTabWidget::database_combo() const { return database_combo_; }
 QPlainTextEdit* QueryEditorTabWidget::editor() const { return editor_; }
 QPushButton* QueryEditorTabWidget::run_button() const { return run_button_; }
+QPushButton* QueryEditorTabWidget::stop_button() const { return stop_button_; }
+QString QueryEditorTabWidget::session_id() const { return session_id_; }
+bool QueryEditorTabWidget::is_running() const { return running_; }
 QProgressBar* QueryEditorTabWidget::spinner() const { return spinner_; }
 QLabel* QueryEditorTabWidget::status_label() const { return status_label_; }
+
+void QueryEditorTabWidget::set_running(bool running)
+{
+    running_ = running;
+    run_button_->setEnabled(!running);
+    stop_button_->setEnabled(running);
+    spinner_->setVisible(running);
+}

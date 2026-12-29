@@ -220,6 +220,9 @@ void BridgeClient::fail_pending_commands(const QString& error)
 {
     QJsonObject errorResp;
     errorResp[QStringLiteral("error")] = error;
+    if (shutting_down_) {
+        errorResp[QStringLiteral("cancelled")] = true;
+    }
 
     auto pending = std::move(pending_commands_);
     pending_commands_.clear();

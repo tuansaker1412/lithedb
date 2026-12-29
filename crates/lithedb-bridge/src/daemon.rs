@@ -1,22 +1,25 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::OnceLock;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use lithedb_core::config::connection::{ConnectionStore, DriverType};
+use lithedb_core::config::connection::{ConnectionConfig, ConnectionStore, DriverType};
 use lithedb_core::db::driver::CellValue;
+use lithedb_core::db::session::QueryError;
 use lithedb_core::state::app_state::AppState;
 use lithedb_core::state::runtime::runtime;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::payloads::{
     ColumnInfoPayload, ConnectionInput, ConnectionSummary, ForeignKeyPayload, IndexPayload,
     QueryResultPayload, SchemaDatabase, StructurePayload,
 };
+use crate::pool::ConnectionPool;
+use crate::sessions::{PendingQuery, SessionRegistry};
 use crate::support::{connection_config_from_input, resolve_password};
 
 #[derive(Deserialize)]
@@ -36,15 +39,27 @@ struct DaemonResponse {
     data: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    cancelled: bool,
 }
 
 impl DaemonResponse {
+    fn from_result(id: String, result: Result<Value, CommandError>) -> Self {
+        match result {
+            Ok(data) => Self::success(id, data),
+            Err(error) => Self {
+                cancelled: error.cancelled,
+                ..Self::error(id, error.message)
+            },
+        }
+    }
     fn success(id: String, data: Value) -> Self {
         Self {
             id,
             ok: Some(true),
             data: Some(data),
             error: None,
+            cancelled: false,
         }
     }
     fn error(id: String, error: String) -> Self {
@@ -53,163 +68,65 @@ impl DaemonResponse {
             ok: None,
             data: None,
             error: Some(error),
+            cancelled: false,
         }
     }
 }
 
-/// Default idle timeout for pooled DB sessions (overridable via LITHEDB_POOL_IDLE_SECS).
-fn pool_idle_timeout() -> Duration {
-    static CACHED: OnceLock<Duration> = OnceLock::new();
-    *CACHED.get_or_init(|| {
-        std::env::var("LITHEDB_POOL_IDLE_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(Duration::from_secs)
-            .unwrap_or(Duration::from_secs(300))
-    })
+#[derive(Default)]
+struct ConnectCancels {
+    pending: Mutex<HashMap<String, watch::Sender<bool>>>,
 }
 
-struct PoolEntry {
-    state: AppState,
-    last_used: Instant,
-}
-
-struct ConnectionPool {
-    entries: HashMap<String, PoolEntry>,
-}
-
-impl ConnectionPool {
-    fn new() -> Self {
-        Self {
-            entries: HashMap::new(),
-        }
+impl ConnectCancels {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, watch::Sender<bool>>> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn evict_idle(&mut self) {
-        let timeout = pool_idle_timeout();
-        if timeout.is_zero() {
-            return;
-        }
-        let now = Instant::now();
-        let stale: Vec<String> = self
-            .entries
-            .iter()
-            .filter(|(_, e)| now.duration_since(e.last_used) > timeout)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in stale {
-            let _ = self.disconnect(&id);
-        }
+    fn begin(&self, connection_id: &str) -> watch::Receiver<bool> {
+        let (sender, signal) = watch::channel(false);
+        self.lock().insert(connection_id.to_string(), sender);
+        signal
     }
 
-    fn touch(&mut self, connection_id: &str) {
-        if let Some(entry) = self.entries.get_mut(connection_id) {
-            entry.last_used = Instant::now();
-        }
-    }
-
-    fn has(&self, connection_id: &str) -> bool {
-        self.entries.contains_key(connection_id)
-    }
-
-    fn get_or_connect(&mut self, connection_id: &str) -> Result<AppState, String> {
-        self.evict_idle();
-        if let Some(entry) = self.entries.get_mut(connection_id) {
-            entry.last_used = Instant::now();
-            return Ok(entry.state.clone());
-        }
-        let store = ConnectionStore::new().map_err(|e| e.to_string())?;
-        let connections = store.load().map_err(|e| e.to_string())?;
-        let config = connections
-            .iter()
-            .find(|c| c.id == connection_id)
-            .cloned()
-            .ok_or_else(|| format!("connection not found: {connection_id}"))?;
-        let password = store
-            .load_password(connection_id)
-            .map_err(|e| e.to_string())?;
-        let state = AppState::new(connections);
-        runtime().block_on(async { state.connect(&config, &password).await })?;
-        self.entries.insert(
-            connection_id.to_string(),
-            PoolEntry {
-                state: state.clone(),
-                last_used: Instant::now(),
-            },
-        );
-        Ok(state)
-    }
-
-    fn insert_connected(&mut self, connection_id: String, state: AppState) {
-        self.entries.insert(
-            connection_id,
-            PoolEntry {
-                state,
-                last_used: Instant::now(),
-            },
-        );
-    }
-
-    fn disconnect(&mut self, connection_id: &str) -> Result<(), String> {
-        if let Some(entry) = self.entries.remove(connection_id) {
-            runtime().block_on(async { entry.state.disconnect().await });
-        }
-        Ok(())
-    }
-
-    fn disconnect_all(&mut self) {
-        let ids: Vec<String> = self.entries.keys().cloned().collect();
-        for id in ids {
-            let _ = self.disconnect(&id);
-        }
-    }
-}
-
-impl Drop for ConnectionPool {
-    fn drop(&mut self) {
-        self.disconnect_all();
-    }
-}
-
-struct CancelRegistry {
-    flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
-}
-
-impl CancelRegistry {
-    fn new() -> Self {
-        Self {
-            flags: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn begin(&self, connection_id: &str) -> Arc<AtomicBool> {
-        let flag = Arc::new(AtomicBool::new(false));
-        self.flags
-            .lock()
-            .expect("cancel registry lock")
-            .insert(connection_id.to_string(), flag.clone());
-        flag
-    }
-
-    fn cancel(&self, connection_id: &str) -> bool {
-        if let Some(flag) = self
-            .flags
-            .lock()
-            .expect("cancel registry lock")
-            .get(connection_id)
-        {
-            flag.store(true, Ordering::SeqCst);
-            true
-        } else {
-            false
+    fn cancel(&self, connection_id: &str) {
+        if let Some(sender) = self.lock().get(connection_id) {
+            let _ = sender.send(true);
         }
     }
 
     fn end(&self, connection_id: &str) {
-        self.flags
-            .lock()
-            .expect("cancel registry lock")
-            .remove(connection_id);
+        self.lock().remove(connection_id);
+    }
+}
+
+#[derive(Default)]
+struct Daemon {
+    pool: ConnectionPool,
+    sessions: SessionRegistry,
+    connects: ConnectCancels,
+}
+
+struct CommandError {
+    message: String,
+    cancelled: bool,
+}
+
+impl From<String> for CommandError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            cancelled: false,
+        }
+    }
+}
+
+impl From<QueryError> for CommandError {
+    fn from(error: QueryError) -> Self {
+        Self {
+            cancelled: matches!(error, QueryError::Cancelled(_)),
+            message: error.into_message(),
+        }
     }
 }
 
@@ -336,15 +253,21 @@ fn handle_test_connection(payload_str: &str) -> Result<Value, String> {
     Ok(Value::Bool(true))
 }
 
-fn handle_save_connection(payload_str: &str) -> Result<Value, String> {
+fn handle_save_connection(daemon: &Daemon, payload_str: &str) -> Result<Value, String> {
     let input: ConnectionInput = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
     let store = ConnectionStore::new().map_err(|e| e.to_string())?;
     let mut connections = store.load().map_err(|e| e.to_string())?;
     let config = connection_config_from_input(&input);
+    let mut reconnect = input.password.as_deref().is_some_and(|p| !p.is_empty());
     if let Some(index) = connections
         .iter()
         .position(|existing| existing.id == config.id)
     {
+        let renamed = ConnectionConfig {
+            name: config.name.clone(),
+            ..connections[index].clone()
+        };
+        reconnect |= renamed != config;
         connections[index] = config.clone();
     } else {
         connections.push(config.clone());
@@ -354,6 +277,10 @@ fn handle_save_connection(payload_str: &str) -> Result<Value, String> {
         store
             .save_password(&config.id, input.password.as_deref().unwrap_or_default())
             .map_err(|e| e.to_string())?;
+    }
+    if reconnect {
+        daemon.sessions.close_connection(&config.id);
+        daemon.pool.disconnect(&config.id);
     }
     let summary = ConnectionSummary {
         id: config.id,
@@ -372,11 +299,9 @@ fn handle_save_connection(payload_str: &str) -> Result<Value, String> {
     to_value(&summary)
 }
 
-fn handle_delete_connection(
-    pool: &mut ConnectionPool,
-    connection_id: &str,
-) -> Result<Value, String> {
-    let _ = pool.disconnect(connection_id);
+fn handle_delete_connection(daemon: &Daemon, connection_id: &str) -> Result<Value, String> {
+    daemon.sessions.close_connection(connection_id);
+    daemon.pool.disconnect(connection_id);
     let store = ConnectionStore::new().map_err(|e| e.to_string())?;
     let mut connections = store.load().map_err(|e| e.to_string())?;
     let original_len = connections.len();
@@ -391,112 +316,22 @@ fn handle_delete_connection(
     Ok(Value::Bool(true))
 }
 
-fn handle_connect(
-    pool: &Mutex<ConnectionPool>,
-    cid: &str,
-    cancel: Arc<AtomicBool>,
-) -> Result<Value, String> {
-    if cancel.load(Ordering::SeqCst) {
-        return Err("Connection cancelled".to_string());
-    }
-    {
-        let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-        guard.evict_idle();
-        if guard.has(cid) {
-            guard.touch(cid);
-            return Ok(Value::Bool(true));
-        }
-    }
-
-    let store = ConnectionStore::new().map_err(|e| e.to_string())?;
-    let connections = store.load().map_err(|e| e.to_string())?;
-    let config = connections
-        .iter()
-        .find(|c| c.id == cid)
-        .cloned()
-        .ok_or_else(|| format!("connection not found: {cid}"))?;
-    let password = store.load_password(cid).map_err(|e| e.to_string())?;
-    let state = AppState::new(connections);
-
-    // Run connect on a helper thread so we can observe cancel without restarting the process.
-    // cancel-connect is handled on the stdin thread and returns immediately to the UI.
-    let (tx, rx) = std::sync::mpsc::channel();
-    {
-        let connect_state = state.clone();
-        let connect_config = config;
-        let connect_password = password;
-        thread::spawn(move || {
-            let result = runtime().block_on(async {
-                connect_state
-                    .connect(&connect_config, &connect_password)
-                    .await
-            });
-            let _ = tx.send(result);
-        });
-    }
-
-    let connect_result = loop {
-        match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(result) => break result,
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                if cancel.load(Ordering::SeqCst) {
-                    // Return immediately; reaper disconnects if connect still succeeds later.
-                    let reaper_state = state.clone();
-                    thread::spawn(move || {
-                        if let Ok(Ok(())) = rx.recv() {
-                            runtime().block_on(async { reaper_state.disconnect().await });
-                        }
-                    });
-                    return Err("Connection cancelled".to_string());
-                }
-                continue;
-            }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Err("connection worker ended unexpectedly".to_string());
-            }
-        }
-    };
-
-    if cancel.load(Ordering::SeqCst) {
-        if connect_result.is_ok() {
-            runtime().block_on(async { state.disconnect().await });
-        }
-        return Err("Connection cancelled".to_string());
-    }
-    connect_result?;
-
-    let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-    if cancel.load(Ordering::SeqCst) {
-        runtime().block_on(async { state.disconnect().await });
-        return Err("Connection cancelled".to_string());
-    }
-    guard.insert_connected(cid.to_string(), state);
-    Ok(Value::Bool(true))
+fn handle_connect(daemon: &Daemon, connection_id: &str) -> Result<Value, String> {
+    let signal = daemon.connects.begin(connection_id);
+    let result = daemon.pool.acquire(connection_id, "", Some(signal));
+    daemon.connects.end(connection_id);
+    result.map(|_| Value::Bool(true))
 }
 
-fn handle_cancel_connect(
-    pool: &Mutex<ConnectionPool>,
-    cancel_reg: &CancelRegistry,
-    cid: &str,
-) -> Result<Value, String> {
-    let flagged = cancel_reg.cancel(cid);
-    let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-    let _ = guard.disconnect(cid);
-    if flagged {
-        Ok(Value::Bool(true))
-    } else {
-        // Still disconnect if already connected; report cancelled for UI consistency.
-        Ok(Value::Bool(true))
-    }
+fn handle_disconnect(daemon: &Daemon, connection_id: &str) -> Value {
+    daemon.connects.cancel(connection_id);
+    daemon.sessions.close_connection(connection_id);
+    daemon.pool.disconnect(connection_id);
+    Value::Bool(true)
 }
 
-fn handle_disconnect(pool: &mut ConnectionPool, cid: &str) -> Result<Value, String> {
-    pool.disconnect(cid)?;
-    Ok(Value::Bool(true))
-}
-
-fn handle_list_schema(pool: &mut ConnectionPool, cid: &str) -> Result<Value, String> {
-    let state = pool.get_or_connect(cid)?;
+fn handle_list_schema(pool: &ConnectionPool, cid: &str) -> Result<Value, String> {
+    let state = pool.acquire(cid, "", None)?;
     let store = ConnectionStore::new().map_err(|e| e.to_string())?;
     let connections = store.load().map_err(|e| e.to_string())?;
     let config = connections
@@ -521,36 +356,20 @@ fn handle_list_schema(pool: &mut ConnectionPool, cid: &str) -> Result<Value, Str
     }
     let mut out = Vec::new();
     for (database, _tables) in databases {
-        runtime().block_on(async { state.use_database(&database).await })?;
         let tables = runtime().block_on(async { state.list_tables_for(&database).await })?;
         out.push(SchemaDatabase { database, tables });
     }
     to_value(&out)
 }
 
-fn handle_execute_query(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
-    let cid = arg_str(args, 0)?;
-    let database = arg_str(args, 1)?;
-    let sql = arg_str(args, 2)?;
-    let state = pool.get_or_connect(cid)?;
-    if !database.is_empty() {
-        let _ = runtime().block_on(async { state.use_database(database).await });
-    }
-    let result = runtime().block_on(async { state.execute_query(sql).await })?;
-    Ok(query_result_payload(result))
-}
-
-fn handle_fetch_table(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
+fn handle_fetch_table(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
     let table = arg_str(args, 2)?;
     let page = arg_u64(args, 3, 0)?;
     let page_size = arg_u64(args, 4, 100)?;
     let order_by = parse_sort_order(args);
-    let state = pool.get_or_connect(cid)?;
-    if !database.is_empty() {
-        let _ = runtime().block_on(async { state.use_database(database).await });
-    }
+    let state = pool.acquire(cid, database, None)?;
     let result = runtime().block_on(async {
         state
             .load_table_data(database, table, page, page_size, order_by)
@@ -559,14 +378,11 @@ fn handle_fetch_table(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value
     Ok(query_result_payload(result))
 }
 
-fn handle_table_structure(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
+fn handle_table_structure(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
     let table = arg_str(args, 2)?;
-    let state = pool.get_or_connect(cid)?;
-    if !database.is_empty() {
-        let _ = runtime().block_on(async { state.use_database(database).await });
-    }
+    let state = pool.acquire(cid, database, None)?;
     let columns = runtime().block_on(async { state.list_columns(database, table).await })?;
     let fks = runtime().block_on(async { state.list_foreign_keys(database, table).await })?;
     let idxs = runtime().block_on(async { state.list_indexes(database, table).await })?;
@@ -603,21 +419,18 @@ fn handle_table_structure(pool: &mut ConnectionPool, args: &[Value]) -> Result<V
     to_value(&payload)
 }
 
-fn handle_insert_row(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
+fn handle_insert_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
     let table = arg_str(args, 2)?;
     let values_json = arg_str(args, 3)?;
     let values = parse_cell_values(values_json)?;
-    let state = pool.get_or_connect(cid)?;
-    if !database.is_empty() {
-        let _ = runtime().block_on(async { state.use_database(database).await });
-    }
+    let state = pool.acquire(cid, database, None)?;
     let affected = runtime().block_on(async { state.insert_row(table, values).await })?;
     Ok(Value::Number(affected.into()))
 }
 
-fn handle_update_row(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
+fn handle_update_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
     let table = arg_str(args, 2)?;
@@ -625,144 +438,91 @@ fn handle_update_row(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value,
     let keys_json = arg_str(args, 4)?;
     let changes = parse_cell_values(changes_json)?;
     let keys = parse_cell_values(keys_json)?;
-    let state = pool.get_or_connect(cid)?;
-    if !database.is_empty() {
-        let _ = runtime().block_on(async { state.use_database(database).await });
-    }
+    let state = pool.acquire(cid, database, None)?;
     let affected = runtime().block_on(async { state.update_row(table, changes, keys).await })?;
     Ok(Value::Number(affected.into()))
 }
 
-fn handle_delete_row(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
+fn handle_delete_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
     let table = arg_str(args, 2)?;
     let keys_json = arg_str(args, 3)?;
     let keys = parse_cell_values(keys_json)?;
-    let state = pool.get_or_connect(cid)?;
-    if !database.is_empty() {
-        let _ = runtime().block_on(async { state.use_database(database).await });
-    }
+    let state = pool.acquire(cid, database, None)?;
     let affected = runtime().block_on(async { state.delete_row(table, keys).await })?;
     Ok(Value::Number(affected.into()))
 }
 
-fn handle_create_database(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
+fn handle_create_database(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let db_name = arg_str(args, 1)?;
-    let state = pool.get_or_connect(cid)?;
+    let state = pool.acquire(cid, "", None)?;
     runtime().block_on(async { state.create_database(db_name).await })?;
     Ok(Value::Bool(true))
 }
 
-fn handle_drop_database(pool: &mut ConnectionPool, args: &[Value]) -> Result<Value, String> {
+fn handle_drop_database(daemon: &Daemon, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let db_name = arg_str(args, 1)?;
-    let state = pool.get_or_connect(cid)?;
+    let state = daemon.pool.acquire(cid, "", None)?;
+    daemon.sessions.close_idle_on_database(cid, db_name);
+    daemon.pool.disconnect_database(cid, db_name);
     runtime().block_on(async { state.drop_database(db_name).await })?;
     Ok(Value::Bool(true))
 }
 
-enum DispatchResult {
-    Value(Result<Value, String>),
-    Exit,
-}
-
-fn run_command(
-    pool: &Mutex<ConnectionPool>,
-    cancel_reg: &CancelRegistry,
-    req: &DaemonRequest,
-) -> Result<Value, String> {
-    // Evict idle sessions opportunistically before each command.
-    if let Ok(mut guard) = pool.lock() {
-        guard.evict_idle();
-    }
+fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
+    let pool = &daemon.pool;
+    pool.evict_idle();
 
     let a = &req.args;
     match req.command.as_str() {
         "list-connections" => handle_list_connections(),
         "test-connection" => handle_test_connection(arg_str(a, 0)?),
-        "save-connection" => handle_save_connection(arg_str(a, 0)?),
-        "delete-connection" => {
-            let cid = arg_str(a, 0)?;
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_delete_connection(&mut guard, cid)
+        "save-connection" => handle_save_connection(daemon, arg_str(a, 0)?),
+        "delete-connection" => handle_delete_connection(daemon, arg_str(a, 0)?),
+        "connect-connection" => handle_connect(daemon, arg_str(a, 0)?),
+        "cancel-connect" | "disconnect-connection" => Ok(handle_disconnect(daemon, arg_str(a, 0)?)),
+        "cancel-query" => Ok(Value::Bool(daemon.sessions.cancel(arg_str(a, 0)?))),
+        "close-session" => {
+            daemon.sessions.close(arg_str(a, 0)?);
+            Ok(Value::Bool(true))
         }
-        "connect-connection" => {
-            let cid = arg_str(a, 0)?.to_string();
-            let flag = cancel_reg.begin(&cid);
-            let result = handle_connect(pool, &cid, flag);
-            cancel_reg.end(&cid);
-            result
-        }
-        "cancel-connect" => {
-            let cid = arg_str(a, 0)?;
-            handle_cancel_connect(pool, cancel_reg, cid)
-        }
-        "disconnect-connection" => {
-            let cid = arg_str(a, 0)?;
-            cancel_reg.cancel(cid);
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_disconnect(&mut guard, cid)
-        }
-        "list-schema" => {
-            let cid = arg_str(a, 0)?;
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_list_schema(&mut guard, cid)
-        }
-        "execute-query" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_execute_query(&mut guard, a)
-        }
-        "fetch-table" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_fetch_table(&mut guard, a)
-        }
-        "table-structure" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_table_structure(&mut guard, a)
-        }
-        "insert-row" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_insert_row(&mut guard, a)
-        }
-        "update-row" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_update_row(&mut guard, a)
-        }
-        "delete-row" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_delete_row(&mut guard, a)
-        }
-        "create-database" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_create_database(&mut guard, a)
-        }
-        "drop-database" => {
-            let mut guard = pool.lock().map_err(|_| "pool lock poisoned".to_string())?;
-            handle_drop_database(&mut guard, a)
-        }
-        "exit" => unreachable!("exit handled before run_command"),
+        "list-schema" => handle_list_schema(pool, arg_str(a, 0)?),
+        "fetch-table" => handle_fetch_table(pool, a),
+        "table-structure" => handle_table_structure(pool, a),
+        "insert-row" => handle_insert_row(pool, a),
+        "update-row" => handle_update_row(pool, a),
+        "delete-row" => handle_delete_row(pool, a),
+        "create-database" => handle_create_database(pool, a),
+        "drop-database" => handle_drop_database(daemon, a),
         other => Err(format!("unknown command: {other}")),
     }
 }
 
-fn dispatch(
-    pool: &Mutex<ConnectionPool>,
-    cancel_reg: &CancelRegistry,
-    req: &DaemonRequest,
-) -> DispatchResult {
-    if req.command == "exit" {
-        return DispatchResult::Exit;
-    }
-    DispatchResult::Value(run_command(pool, cancel_reg, req))
+/// Commands that must stay in request order and responsive while workers are blocked.
+fn runs_on_reader_thread(command: &str) -> bool {
+    matches!(
+        command,
+        "cancel-connect" | "disconnect-connection" | "cancel-query" | "close-session"
+    )
+}
+
+/// Args: [connection_id, database, sql, session_id]
+fn begin_query(daemon: &Daemon, args: &[Value]) -> Result<(PendingQuery, String), String> {
+    let connection_id = arg_str(args, 0)?;
+    let database = arg_str(args, 1)?;
+    let sql = arg_str(args, 2)?;
+    let session_id = arg_str(args, 3)?;
+    let query = daemon.sessions.begin(session_id, connection_id, database)?;
+    Ok((query, sql.to_string()))
 }
 
 pub fn run_daemon() -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = Arc::new(Mutex::new(io::stdout()));
-    let pool = Arc::new(Mutex::new(ConnectionPool::new()));
-    let cancel_reg = Arc::new(CancelRegistry::new());
+    let daemon = Arc::new(Daemon::default());
     let active_workers = Arc::new(AtomicUsize::new(0));
 
     for line in stdin.lock().lines() {
@@ -784,50 +544,55 @@ pub fn run_daemon() -> Result<(), String> {
             }
         };
 
-        // cancel-connect is handled on the stdin thread so it stays responsive
-        // even when a connect worker is blocked on TCP.
-        if request.command == "cancel-connect" {
-            let result = run_command(&pool, &cancel_reg, &request);
-            let response = match result {
-                Ok(data) => DaemonResponse::success(request.id, data),
-                Err(err) => DaemonResponse::error(request.id, err),
-            };
-            write_response(&stdout, &response);
-            continue;
-        }
-
         if request.command == "exit" {
-            let response = DaemonResponse::success(request.id.clone(), Value::Bool(true));
+            let response = DaemonResponse::success(request.id, Value::Bool(true));
             write_response(&stdout, &response);
             break;
         }
 
-        let pool_w = Arc::clone(&pool);
-        let cancel_w = Arc::clone(&cancel_reg);
+        if runs_on_reader_thread(&request.command) {
+            let result = run_command(&daemon, &request).map_err(CommandError::from);
+            write_response(&stdout, &DaemonResponse::from_result(request.id, result));
+            continue;
+        }
+
+        let query = if request.command == "execute-query" {
+            match begin_query(&daemon, &request.args) {
+                Ok(query) => Some(query),
+                Err(error) => {
+                    write_response(&stdout, &DaemonResponse::error(request.id, error));
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
+        let daemon_w = Arc::clone(&daemon);
         let stdout_w = Arc::clone(&stdout);
         let active_w = Arc::clone(&active_workers);
         active_workers.fetch_add(1, Ordering::SeqCst);
         thread::spawn(move || {
-            let response = match dispatch(&pool_w, &cancel_w, &request) {
-                DispatchResult::Exit => DaemonResponse::success(request.id, Value::Bool(true)),
-                DispatchResult::Value(Ok(data)) => DaemonResponse::success(request.id, data),
-                DispatchResult::Value(Err(err)) => DaemonResponse::error(request.id, err),
+            let result = match query {
+                Some((query, sql)) => query
+                    .run(&daemon_w.pool, &sql)
+                    .map(query_result_payload)
+                    .map_err(CommandError::from),
+                None => run_command(&daemon_w, &request).map_err(CommandError::from),
             };
-            write_response(&stdout_w, &response);
+            write_response(&stdout_w, &DaemonResponse::from_result(request.id, result));
             active_w.fetch_sub(1, Ordering::SeqCst);
         });
     }
 
-    // Wait briefly for in-flight workers so Drop can disconnect cleanly.
+    daemon.sessions.close_all();
+    // Wait briefly for in-flight workers so their connections close cleanly.
     for _ in 0..50 {
         if active_workers.load(Ordering::SeqCst) == 0 {
             break;
         }
         thread::sleep(Duration::from_millis(100));
     }
-
-    if let Ok(mut guard) = pool.lock() {
-        guard.disconnect_all();
-    }
+    daemon.pool.disconnect_all();
     Ok(())
 }

@@ -31,6 +31,7 @@
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QStackedWidget>
@@ -225,9 +226,12 @@ void MainWindow::load_current_table_page()
     fetchArgs.append(sortColumn);
     fetchArgs.append(sortAsc ? "true" : "false");
     BridgeClient::instance()->send_command("fetch-table", fetchArgs,
-        [this, currentPage](const QJsonObject& response) {
+        [this, currentPage, pageGuard = QPointer<TablePageWidget>(currentPage)](const QJsonObject& response) {
             if (status_progress_) {
                 status_progress_->hide();
+            }
+            if (!pageGuard) {
+                return;
             }
             if (response.contains("error")) {
                 const auto err = response.value("error").toString();

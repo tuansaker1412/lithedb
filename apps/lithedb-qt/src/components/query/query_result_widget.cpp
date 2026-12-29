@@ -85,8 +85,17 @@ QueryResultWidget::QueryResultWidget(QWidget* parent)
         )
     );
     stack_->addWidget(grid_);
+    message_page_ = lith_ui::make_empty_state(
+        QString(), QString(), "dialog-information-symbolic", QStyle::SP_MessageBoxInformation);
+    stack_->addWidget(message_page_);
+
+    notice_label_ = new QLabel(this);
+    notice_label_->setObjectName("noticeBanner");
+    notice_label_->setWordWrap(true);
+    notice_label_->hide();
 
     layout->addWidget(toolbar);
+    layout->addWidget(notice_label_);
     layout->addWidget(stack_, 1);
 
     connect(copyCell, &QToolButton::clicked, this, &QueryResultWidget::copyCellRequested);
@@ -101,3 +110,38 @@ QTableView* QueryResultWidget::grid() const { return grid_; }
 ResultTableModel* QueryResultWidget::model() const { return model_; }
 QLabel* QueryResultWidget::status_label() const { return status_label_; }
 QProgressBar* QueryResultWidget::spinner() const { return spinner_; }
+
+void QueryResultWidget::show_loading()
+{
+    notice_label_->hide();
+    spinner_->show();
+    status_label_->setText(tr("Loading..."));
+    stack_->setCurrentIndex(0);
+}
+
+void QueryResultWidget::show_rows(int rowCount, const QString& summary, bool truncated)
+{
+    spinner_->hide();
+    status_label_->setText(summary);
+    notice_label_->setText(
+        tr("Only the first %1 rows are shown and exported. Add a filter or LIMIT to see other rows.").arg(rowCount));
+    notice_label_->setVisible(truncated);
+    if (rowCount > 0) {
+        stack_->setCurrentWidget(grid_);
+    } else {
+        stack_->setCurrentIndex(1);
+    }
+}
+
+void QueryResultWidget::show_message(const QString& title, const QString& description, const QString& summary)
+{
+    notice_label_->hide();
+    spinner_->hide();
+    status_label_->setText(summary);
+    message_page_->findChild<QLabel*>("placeholderTitle")->setText(title);
+    auto* descriptionLabel = message_page_->findChild<QLabel*>("placeholderDescription");
+    descriptionLabel->setTextFormat(Qt::PlainText);
+    descriptionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    descriptionLabel->setText(description);
+    stack_->setCurrentWidget(message_page_);
+}

@@ -1,0 +1,186 @@
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+
+const ENDLESS: &str =
+    "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+
+struct Bridge {
+    child: Child,
+    stdin: ChildStdin,
+    responses: Receiver<Value>,
+    dir: PathBuf,
+}
+
+impl Bridge {
+    fn start(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("lithedb-daemon-{name}-{}", std::process::id()));
+        let config = dir.join("lithedb");
+        fs::create_dir_all(&config).expect("config dir");
+        let database = dir.join("app.db");
+        fs::File::create(&database).expect("sqlite file");
+        let connection = |id: &str, path: &str| {
+            json!({"id": id, "name": id, "driver": "SQLite", "host": "", "port": 0,
+                   "username": "", "database": path, "ssl": false})
+        };
+        let connections = json!({"connections": [
+            connection("a", &database.to_string_lossy()),
+            connection("missing", "/nonexistent/lithedb.db"),
+        ]});
+        fs::write(config.join("connections.json"), connections.to_string()).expect("config");
+
+        let mut child = Command::new(env!("CARGO_BIN_EXE_lithedb-bridge"))
+            .arg("--daemon")
+            .env("XDG_CONFIG_HOME", &dir)
+            .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start bridge");
+        let stdin = child.stdin.take().expect("stdin");
+        let stdout = BufReader::new(child.stdout.take().expect("stdout"));
+        let (sender, responses) = channel();
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                let _ = sender.send(serde_json::from_str(&line).expect("json response"));
+            }
+        });
+        Self {
+            child,
+            stdin,
+            responses,
+            dir,
+        }
+    }
+
+    fn send(&mut self, id: &str, command: &str, args: Value) {
+        let request = json!({"id": id, "command": command, "args": args});
+        writeln!(self.stdin, "{request}").expect("write request");
+    }
+
+    /// Returns the next response and checks which request it answers.
+    fn expect(&self, id: &str) -> Value {
+        let response = self
+            .responses
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("no response for {id}"));
+        assert_eq!(response["id"], id, "{response}");
+        response
+    }
+
+    fn query(&mut self, session: &str, sql: &str) -> Value {
+        self.send(sql, "execute-query", json!(["a", "main", sql, session]));
+        self.expect(sql)
+    }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn slow_query_blocks_only_its_own_tab_test() {
+    let mut bridge = Bridge::start("parallel");
+    bridge.query("tab-2", "CREATE TABLE t (id INTEGER PRIMARY KEY)");
+    bridge.send(
+        "slow",
+        "execute-query",
+        json!(["a", "main", ENDLESS, "tab-1"]),
+    );
+
+    let other = bridge.query("tab-2", "SELECT 1");
+    assert_eq!(other["data"]["rows"], json!([["1"]]));
+    bridge.send(
+        "table",
+        "fetch-table",
+        json!(["a", "main", "t", 0, 100, "", true]),
+    );
+    assert_eq!(bridge.expect("table")["data"]["columns"], json!(["id"]));
+    bridge.send(
+        "again",
+        "execute-query",
+        json!(["a", "main", "SELECT 1", "tab-1"]),
+    );
+    assert!(bridge.expect("again")["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("already running")));
+
+    bridge.send("stop", "cancel-query", json!(["tab-1"]));
+    assert_eq!(bridge.expect("stop")["data"], true);
+    let stopped = bridge.expect("slow");
+    assert_eq!(stopped["cancelled"], true, "{stopped}");
+    assert_eq!(
+        bridge.query("tab-1", "SELECT 2")["data"]["rows"],
+        json!([["2"]])
+    );
+}
+
+#[test]
+fn cancel_right_after_execute_is_not_lost_test() {
+    let mut bridge = Bridge::start("race");
+    for round in 0..10 {
+        let id = format!("slow-{round}");
+        bridge.send(&id, "execute-query", json!(["a", "main", ENDLESS, "tab"]));
+        bridge.send("stop", "cancel-query", json!(["tab"]));
+        bridge.expect("stop");
+        assert_eq!(bridge.expect(&id)["cancelled"], true);
+    }
+}
+
+#[test]
+fn session_state_lives_until_the_tab_closes_test() {
+    let mut bridge = Bridge::start("state");
+    bridge.query("tab", "CREATE TEMP TABLE scratch (id INTEGER)");
+    let kept = bridge.query("tab", "SELECT id FROM scratch");
+    assert_eq!(kept["data"]["columns"], json!(["id"]));
+    assert!(bridge.query("other", "SELECT * FROM scratch")["error"].is_string());
+
+    bridge.send("close", "close-session", json!(["tab"]));
+    bridge.expect("close");
+    assert!(bridge.query("tab", "SELECT 1 FROM scratch")["error"].is_string());
+}
+
+#[test]
+fn disconnect_and_exit_stop_running_queries_test() {
+    let mut bridge = Bridge::start("exit");
+    bridge.send(
+        "slow",
+        "execute-query",
+        json!(["a", "main", ENDLESS, "tab"]),
+    );
+    bridge.send("disconnect", "disconnect-connection", json!(["a"]));
+    bridge.expect("disconnect");
+    assert_eq!(bridge.expect("slow")["cancelled"], true);
+
+    bridge.send(
+        "slow",
+        "execute-query",
+        json!(["a", "main", ENDLESS, "tab"]),
+    );
+    bridge.send("bye", "exit", json!([]));
+    let start = Instant::now();
+    assert!(bridge.child.wait().expect("exit").success());
+    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+#[test]
+fn connection_errors_are_reported_test() {
+    let mut bridge = Bridge::start("errors");
+    let args = json!(["missing", "main", "SELECT 1", "tab"]);
+    bridge.send("query", "execute-query", args);
+    let response = bridge.expect("query");
+    assert!(response["error"].is_string(), "{response}");
+    assert!(response.get("cancelled").is_none());
+}

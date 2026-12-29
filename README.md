@@ -194,10 +194,10 @@ cargo fmt
 cargo clippy -p lithedb-core -p lithedb-bridge --all-targets -- -D warnings
 ```
 
-The ignored PostgreSQL integration test requires a live server, plus `TEST_PG_USER` and `TEST_PG_DB` (optional: `TEST_PG_HOST`, `TEST_PG_PORT`, `TEST_PG_PASS`):
+The ignored PostgreSQL integration tests require a live server, plus `TEST_PG_USER` and `TEST_PG_DB` (optional: `TEST_PG_HOST`, `TEST_PG_PORT`, `TEST_PG_PASS`):
 
 ```bash
-cargo test -p lithedb-core --locked --test db_postgres_value -- --ignored
+cargo test -p lithedb-core --locked --test db_postgres_value --test query_session_postgres -- --ignored
 ```
 
 ## Contributing

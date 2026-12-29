@@ -11,6 +11,19 @@ impl AppState {
             .map_err(|e| format!("join error: {e}"))?
     }
 
+    pub async fn open_session(
+        &self,
+        database: &str,
+    ) -> Result<Box<dyn crate::db::session::QuerySession>, String> {
+        let (driver, _) = self
+            .active_driver()
+            .ok_or_else(|| "not connected".to_string())?;
+        let database = database.to_string();
+        spawn_tokio(async move { driver.open_session(&database).await })
+            .await
+            .map_err(|e| format!("join error: {e}"))?
+    }
+
     pub async fn load_table_data(
         &self,
         _database: &str,

@@ -38,7 +38,9 @@ scripts/                      # build-run-qt.sh for Qt; the other scripts are le
 - **Flow:** Qt widgets → `BridgeClient` → `lithedb-bridge --daemon` → `lithedb-core` → database.
 - **IPC:** One JSON object per line over stdin/stdout. Responses are matched to requests by `id`. Never print anything else to stdout in the bridge; use stderr for diagnostics.
 - **Drivers:** Each engine implements the `DatabaseDriver` trait and is created through `DriverRegistry`. Database I/O is async, using `sqlx` on `tokio`.
-- **Sessions:** The daemon pools connected sessions and drops idle ones after 300 seconds by default.
+- **Pools:** `pool.rs` keeps one driver per connection and database for schema and table commands, and drops idle ones after 300 seconds by default. Never hold its lock during database I/O.
+- **SQL tabs:** `sessions.rs` gives each tab a dedicated `QuerySession` that lives until the tab closes. `cancel-query` stops the statement on the server.
+- **Statements run once:** Never retry user SQL automatically, and never ignore a failed database switch.
 - **Results:** Query and table data are shown through `ResultTableModel`, not per-cell items.
 
 **Rules:**
@@ -113,10 +115,10 @@ CI runs the format check, the bridge check, these tests, and Qt builds on Linux,
 - **Naming:** Use descriptive `snake_case` names ending in `_test`.
 - **UI:** There are no automated Qt tests. Run the app and follow the smoke test in `lithedb-docs/docs/VERIFY_CHECKLIST.md`.
 
-PostgreSQL value decoding test (needs a live server):
+Live PostgreSQL tests (`query_session_mysql` uses the same variables with the `TEST_MYSQL_` prefix):
 ```bash
 TEST_PG_HOST=localhost TEST_PG_PORT=5432 TEST_PG_USER=user TEST_PG_PASS=pass TEST_PG_DB=db \
-  cargo test -p lithedb-core --test db_postgres_value -- --ignored
+  cargo test -p lithedb-core --test db_postgres_value --test query_session_postgres -- --ignored
 ```
 
 ## Commit & Pull Request Guidelines

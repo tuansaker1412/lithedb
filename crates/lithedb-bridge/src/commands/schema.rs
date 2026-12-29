@@ -40,7 +40,7 @@ pub fn table_structure(
 ) -> Result<StructurePayload, String> {
     with_connected_state(connection_id, |state, _| async move {
         if !database.is_empty() {
-            let _ = state.use_database(database).await;
+            state.use_database(database).await?;
         }
         let columns = state.list_columns(database, table).await?;
         let foreign_keys = state.list_foreign_keys(database, table).await?;

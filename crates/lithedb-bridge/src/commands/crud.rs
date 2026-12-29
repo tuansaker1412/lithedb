@@ -11,7 +11,7 @@ pub fn insert_row(
     let values = parse_cell_values(values_json)?;
     with_connected_state(connection_id, |state, _| async move {
         if !database.is_empty() {
-            let _ = state.use_database(database).await;
+            state.use_database(database).await?;
         }
         state.insert_row(table, values).await
     })
@@ -28,7 +28,7 @@ pub fn update_row(
     let keys = parse_cell_values(keys_json)?;
     with_connected_state(connection_id, |state, _| async move {
         if !database.is_empty() {
-            let _ = state.use_database(database).await;
+            state.use_database(database).await?;
         }
         state.update_row(table, changes, keys).await
     })
@@ -43,7 +43,7 @@ pub fn delete_row(
     let keys = parse_cell_values(keys_json)?;
     with_connected_state(connection_id, |state, _| async move {
         if !database.is_empty() {
-            let _ = state.use_database(database).await;
+            state.use_database(database).await?;
         }
         state.delete_row(table, keys).await
     })

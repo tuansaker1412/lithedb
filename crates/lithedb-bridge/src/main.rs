@@ -2,6 +2,8 @@ mod cli;
 mod commands;
 mod daemon;
 mod payloads;
+mod pool;
+mod sessions;
 mod support;
 
 use std::env;

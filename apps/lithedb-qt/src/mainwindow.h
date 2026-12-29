@@ -51,6 +51,7 @@ private:
     void seed_data_tabs();
     void create_query_tab(const QString& title = QString());
     void close_active_query_tab();
+    void stop_query_for_page(QWidget* page);
     void update_query_editor_visibility();
     void refresh_schema();
     void show_preferences_dialog();
@@ -150,6 +151,7 @@ private:
     Qt::Edges active_resize_edges_ = Qt::Edges();
     QWidget* resize_cursor_widget_ = nullptr;
     std::vector<lith_models::QueryTabState> query_tab_states_;
+    int running_query_count_ = 0;
     QMap<QString, LoadingConnection> loading_connections_;
     QTimer* loading_animation_timer_ = nullptr;
 };
