@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::{cancel_after, connect, run, scalar, server_config};
 use lithedb_core::config::connection::{ConnectionConfig, DriverType};
 use lithedb_core::db::driver::CellValue;
-use lithedb_core::db::session::QueryError;
+use lithedb_core::db::session::{QueryError, TransactionState};
 
 const SLOW: &str = "SELECT count(*) FROM information_schema.columns a \
      CROSS JOIN information_schema.columns b CROSS JOIN information_schema.columns c";
@@ -152,4 +152,45 @@ async fn mysql_row_crud_test() {
         .execute_query(&format!("DROP TABLE {table}"))
         .await
         .expect("drop");
+}
+
+#[tokio::test]
+#[ignore]
+async fn mysql_manual_commit_test() {
+    let driver = connect(&config()).await;
+    let mut session = driver.open_session("").await.expect("session");
+    let s = session.as_mut();
+    run(s, "CREATE TEMPORARY TABLE t (id INT PRIMARY KEY)")
+        .await
+        .expect("create");
+    s.set_autocommit(false).await.expect("manual");
+    run(s, "INSERT INTO t VALUES (1)").await.expect("insert");
+    assert_eq!(s.transaction(), TransactionState::Open);
+    assert!(s.set_autocommit(true).await.is_err());
+    run(s, "ROLLBACK").await.expect("rollback");
+    assert_eq!(s.transaction(), TransactionState::None);
+    assert_eq!(scalar(s, "SELECT count(*) FROM t").await, "0");
+
+    run(s, "INSERT INTO t VALUES (2)").await.expect("insert");
+    run(s, "COMMIT").await.expect("commit");
+    // DDL commits on its own, and later statements must still wait for a commit.
+    run(s, "INSERT INTO t VALUES (3)").await.expect("insert");
+    run(s, "DROP TABLE IF EXISTS lithedb_missing")
+        .await
+        .expect("ddl");
+    assert_eq!(s.transaction(), TransactionState::None);
+    run(s, "INSERT INTO t VALUES (4)").await.expect("insert");
+    run(s, "ROLLBACK").await.expect("rollback");
+    assert_eq!(scalar(s, "SELECT count(*) FROM t").await, "2");
+}
+
+#[tokio::test]
+#[ignore]
+async fn mysql_lists_columns_for_completion_test() {
+    let driver = connect(&config()).await;
+    let columns = driver
+        .list_all_columns("performance_schema")
+        .await
+        .expect("columns");
+    assert!(columns.contains(&("threads".to_string(), "THREAD_ID".to_string())));
 }

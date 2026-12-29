@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use common::{cancel_after, connect, run, scalar};
 use lithedb_core::config::connection::{ConnectionConfig, DriverType};
-use lithedb_core::db::session::QueryError;
+use lithedb_core::db::session::{QueryError, TransactionState};
 
 const ENDLESS: &str =
     "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
@@ -125,4 +125,33 @@ async fn sqlite_truncates_large_results_test() {
     assert!(result.truncated);
     assert_eq!(result.rows.len(), 1000);
     assert_eq!(scalar(s, "SELECT 7").await, "7");
+}
+
+#[tokio::test]
+async fn sqlite_manual_commit_test() {
+    let db = TempDb::new("manual");
+    let driver = connect(&db.config()).await;
+    let mut session = driver.open_session("").await.expect("session");
+    let s = session.as_mut();
+    run(s, "CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        .await
+        .expect("create");
+    s.set_autocommit(false).await.expect("manual");
+    run(s, "INSERT INTO t VALUES (1)").await.expect("insert");
+    assert_eq!(s.transaction(), TransactionState::Open);
+    assert!(s.set_autocommit(true).await.is_err());
+
+    // Stopping a write makes SQLite roll the whole transaction back.
+    let endless_write = "INSERT INTO t WITH RECURSIVE n(x) AS \
+         (SELECT 10 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+    let (stopped, _) = cancel_after(s, endless_write, Duration::from_millis(100)).await;
+    assert!(matches!(stopped, Err(QueryError::Cancelled(_))));
+    assert_eq!(s.transaction(), TransactionState::None);
+    assert_eq!(scalar(s, "SELECT count(*) FROM t").await, "0");
+
+    run(s, "INSERT INTO t VALUES (2)").await.expect("insert");
+    run(s, "COMMIT").await.expect("commit");
+    assert_eq!(s.transaction(), TransactionState::None);
+    let columns = driver.list_all_columns("main").await.expect("columns");
+    assert_eq!(columns, [("t".to_string(), "id".to_string())]);
 }

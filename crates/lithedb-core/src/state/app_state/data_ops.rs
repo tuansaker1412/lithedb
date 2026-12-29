@@ -108,6 +108,20 @@ impl AppState {
             .map_err(|e| format!("join error: {e}"))?
     }
 
+    pub async fn list_all_columns(&self, database: &str) -> Result<Vec<(String, String)>, String> {
+        let (driver, config) = self
+            .active_driver()
+            .ok_or_else(|| "not connected".to_string())?;
+        let database = if database.is_empty() {
+            config.database.clone()
+        } else {
+            database.to_string()
+        };
+        spawn_tokio(async move { driver.list_all_columns(&database).await })
+            .await
+            .map_err(|e| format!("join error: {e}"))?
+    }
+
     pub async fn list_foreign_keys(
         &self,
         database: &str,

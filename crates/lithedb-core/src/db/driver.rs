@@ -100,6 +100,8 @@ pub trait DatabaseDriver: Send + Sync {
     async fn list_databases(&self) -> Result<Vec<String>, String>;
     async fn list_tables(&self, database: &str) -> Result<Vec<String>, String>;
     async fn list_columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String>;
+    /// Table and column names for SQL completion, in table and column order.
+    async fn list_all_columns(&self, database: &str) -> Result<Vec<(String, String)>, String>;
     async fn list_foreign_keys(
         &self,
         database: &str,

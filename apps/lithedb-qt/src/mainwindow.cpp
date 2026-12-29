@@ -71,6 +71,7 @@ MainWindow::MainWindow(QWidget* parent)
     install_splitter_resize_cursors();
     BridgeClient::instance()->start();
     load_connections();
+    restore_workspace();
 
     connect(data_tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
         if (index >= 0 && index < data_tabs_->count()) {
@@ -102,6 +103,11 @@ MainWindow::MainWindow(QWidget* parent)
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    if (!confirm_discard_transactions(QString(), tr("Quitting"))) {
+        event->ignore();
+        return;
+    }
+    save_workspace();
     BridgeClient::instance()->stop();
     QSettings settings;
     settings.setValue("window/geometry", saveGeometry());

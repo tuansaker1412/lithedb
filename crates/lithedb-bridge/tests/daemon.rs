@@ -184,3 +184,66 @@ fn connection_errors_are_reported_test() {
     assert!(response["error"].is_string(), "{response}");
     assert!(response.get("cancelled").is_none());
 }
+
+#[test]
+fn manual_commit_reports_and_protects_the_transaction_test() {
+    let mut bridge = Bridge::start("manual");
+    bridge.query("tab", "CREATE TABLE t (id INTEGER)");
+    let args = |sql: &str, database: &str| json!(["a", database, sql, "tab", false]);
+    bridge.send(
+        "insert",
+        "execute-query",
+        args("INSERT INTO t VALUES (1)", "main"),
+    );
+    assert_eq!(bridge.expect("insert")["transaction"], "open");
+    let other = bridge.query("other", "SELECT count(*) FROM t");
+    assert_eq!(other["data"]["rows"], json!([["0"]]));
+    assert_eq!(other["transaction"], "none");
+
+    bridge.send("switch", "execute-query", args("SELECT 1", "elsewhere"));
+    assert!(bridge.expect("switch")["error"].is_string());
+    bridge.send("commit", "execute-query", args("COMMIT", "main"));
+    assert_eq!(bridge.expect("commit")["transaction"], "none");
+    let other = bridge.query("other", "SELECT count(*) FROM t");
+    assert_eq!(other["data"]["rows"], json!([["1"]]));
+}
+
+#[test]
+fn editor_commands_test() {
+    let mut bridge = Bridge::start("editor");
+    bridge.query("tab", "CREATE TABLE t (id INTEGER, name TEXT)");
+    bridge.send("complete", "list-completions", json!(["a", "main"]));
+    assert_eq!(
+        bridge.expect("complete")["data"],
+        json!([{"name": "t", "columns": ["id", "name"]}])
+    );
+    bridge.send(
+        "split",
+        "split-sql",
+        json!(["SQLite", "SELECT 1; SELECT 2", null]),
+    );
+    assert_eq!(bridge.expect("split")["data"][1]["start"], 10);
+    bridge.send(
+        "at",
+        "split-sql",
+        json!(["SQLite", "SELECT 1; SELECT 2", 3]),
+    );
+    assert_eq!(bridge.expect("at")["data"][0]["text"], "SELECT 1");
+    bridge.send("format", "format-sql", json!(["SQLite", "select 1 from t"]));
+    assert_eq!(bridge.expect("format")["data"], "select\n  1\nfrom\n  t");
+
+    bridge.send("empty", "load-workspace", json!([]));
+    assert!(bridge.expect("empty")["data"].is_null());
+    let workspace = json!({"tabs": [{"sql": "SELECT 1"}]});
+    bridge.send("save", "save-workspace", json!([workspace]));
+    bridge.expect("save");
+    bridge.send("load", "load-workspace", json!([]));
+    assert_eq!(bridge.expect("load")["data"], workspace);
+
+    bridge.send("history", "list-history", json!(["create", 10]));
+    assert_eq!(bridge.expect("history")["data"][0]["status"], "ok");
+    bridge.send("clear", "clear-history", json!([]));
+    bridge.expect("clear");
+    bridge.send("history", "list-history", json!(["", 10]));
+    assert_eq!(bridge.expect("history")["data"], json!([]));
+}

@@ -15,7 +15,7 @@ apps/lithedb-qt/              # Production frontend (Qt 6 Widgets, C++17)
 ├── CMakeLists.txt            # Source list, install rules, CPack config
 ├── src/
 │   ├── mainwindow.*          # Shell and composition root only
-│   ├── mainwindow/           # Action flow and bridge calls: chrome, connections, query, table, shared
+│   ├── mainwindow/           # Action flow and bridge calls: chrome, connections, query, editor, table, shared
 │   ├── components/           # Views: query/, sidebar/, table/
 │   ├── dialogs/              # About, preferences, shortcuts, create/drop database
 │   ├── models/               # Shared models, roles, and tab state
@@ -40,6 +40,7 @@ scripts/                      # build-run-qt.sh for Qt; the other scripts are le
 - **Drivers:** Each engine implements the `DatabaseDriver` trait and is created through `DriverRegistry`. Database I/O is async, using `sqlx` on `tokio`.
 - **Pools:** `pool.rs` keeps one driver per connection and database for schema and table commands, and drops idle ones after 300 seconds by default. Never hold its lock during database I/O.
 - **SQL tabs:** `sessions.rs` gives each tab a dedicated `QuerySession` that lives until the tab closes. `cancel-query` stops the statement on the server.
+- **SQL text:** `sql_text.rs` splits and formats SQL per engine. The editor asks the bridge (`split-sql`, `format-sql`) instead of parsing statements in C++.
 - **Statements run once:** Never retry user SQL automatically, and never ignore a failed database switch.
 - **Results:** Query and table data are shown through `ResultTableModel`, not per-cell items.
 
@@ -143,6 +144,7 @@ TEST_PG_HOST=localhost TEST_PG_PORT=5432 TEST_PG_USER=user TEST_PG_PASS=pass TES
 
 - **Credentials:** Never commit, log, or store passwords in plaintext.
 - **Password storage:** The system keyring is primary, with an AES-256-GCM encrypted fallback. See `lithedb-docs/docs/SECURITY_NOTES.md`.
+- **SQL on disk:** `query_history.jsonl` and `workspace.json` contain user SQL. Write them only through `private_file.rs`, which keeps them readable by the owner only.
 - **Config location:** `connections.json` and `settings.json` are in the platform config directory (`~/.config/lithedb/` on Linux).
 - **Dependencies:** Prefer crates already in the workspace, and commit `Cargo.lock` changes.
 

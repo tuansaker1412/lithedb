@@ -10,7 +10,16 @@ The format is intentionally lightweight and release-oriented.
 
 - Stop button (`Ctrl+.`) that cancels only the query running in the current tab
 - Each SQL tab keeps its own database session, so temporary tables and `BEGIN`/`COMMIT` work across runs
+- Run the selection, the statement at the cursor (`Ctrl+Enter`), or the whole script (`Ctrl+Shift+Enter`) with a result per statement
+- Auto-commit switch with Commit and Roll Back for each SQL tab
+- SQL editor with line numbers, completion for keywords, tables, and columns, find and replace, and SQL formatting
+- Query history, opening and saving `.sql` files, and SQL tabs that reopen after a restart
 - Query results show affected rows, run time, and a notice when only the first rows are loaded
+
+### Changed
+
+- `Ctrl+Enter` runs only the statement at the cursor instead of the whole tab
+- `Ctrl+F` finds text while the SQL editor has focus, and still focuses the sidebar filter elsewhere
 
 ### Fixed
 

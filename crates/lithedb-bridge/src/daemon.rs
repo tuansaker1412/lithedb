@@ -3,11 +3,14 @@ use std::io::{self, BufRead, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use lithedb_core::config::connection::{ConnectionConfig, ConnectionStore, DriverType};
+use lithedb_core::config::history::{HistoryEntry, QueryHistory};
+use lithedb_core::config::workspace;
 use lithedb_core::db::driver::CellValue;
-use lithedb_core::db::session::QueryError;
+use lithedb_core::db::session::{controls_transaction, QueryError, TransactionState};
+use lithedb_core::db::sql_text::{self, SqlStatement};
 use lithedb_core::state::app_state::AppState;
 use lithedb_core::state::runtime::runtime;
 use serde::{Deserialize, Serialize};
@@ -41,6 +44,9 @@ struct DaemonResponse {
     error: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     cancelled: bool,
+    /// State of the tab's transaction after an `execute-query`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transaction: Option<TransactionState>,
 }
 
 impl DaemonResponse {
@@ -60,6 +66,7 @@ impl DaemonResponse {
             data: Some(data),
             error: None,
             cancelled: false,
+            transaction: None,
         }
     }
     fn error(id: String, error: String) -> Self {
@@ -69,6 +76,7 @@ impl DaemonResponse {
             data: None,
             error: Some(error),
             cancelled: false,
+            transaction: None,
         }
     }
 }
@@ -472,6 +480,48 @@ fn handle_drop_database(daemon: &Daemon, args: &[Value]) -> Result<Value, String
     Ok(Value::Bool(true))
 }
 
+fn arg_driver(args: &[Value], index: usize) -> Result<DriverType, String> {
+    let driver = args.get(index).cloned().unwrap_or(Value::Null);
+    serde_json::from_value(driver).map_err(|e| e.to_string())
+}
+
+/// Args: [driver, sql, cursor]. With a cursor, only the statement around it is returned.
+fn handle_split_sql(args: &[Value]) -> Result<Value, String> {
+    let driver = arg_driver(args, 0)?;
+    let sql = arg_str(args, 1)?;
+    let statements = match args.get(2).and_then(Value::as_u64) {
+        Some(cursor) => sql_text::statement_at(&driver, sql, cursor as usize)
+            .into_iter()
+            .collect(),
+        None => sql_text::split(&driver, sql),
+    };
+    let statements: Vec<Value> = statements
+        .into_iter()
+        .map(|SqlStatement { text, start, end }| {
+            serde_json::json!({ "text": text, "start": start, "end": end })
+        })
+        .collect();
+    Ok(Value::Array(statements))
+}
+
+fn handle_list_completions(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
+    let database = arg_str(args, 1)?;
+    let state = pool.acquire(arg_str(args, 0)?, database, None)?;
+    let columns = runtime().block_on(async { state.list_all_columns(database).await })?;
+    let mut tables: Vec<(String, Vec<String>)> = Vec::new();
+    for (table, column) in columns {
+        match tables.last_mut() {
+            Some((name, columns)) if *name == table => columns.push(column),
+            _ => tables.push((table, vec![column])),
+        }
+    }
+    let tables: Vec<Value> = tables
+        .into_iter()
+        .map(|(name, columns)| serde_json::json!({ "name": name, "columns": columns }))
+        .collect();
+    Ok(Value::Array(tables))
+}
+
 fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
     let pool = &daemon.pool;
     pool.evict_idle();
@@ -487,6 +537,29 @@ fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
         "cancel-query" => Ok(Value::Bool(daemon.sessions.cancel(arg_str(a, 0)?))),
         "close-session" => {
             daemon.sessions.close(arg_str(a, 0)?);
+            Ok(Value::Bool(true))
+        }
+        "split-sql" => handle_split_sql(a),
+        "format-sql" => {
+            let driver = arg_driver(a, 0)?;
+            Ok(Value::String(sql_text::format(&driver, arg_str(a, 1)?)))
+        }
+        "list-completions" => handle_list_completions(pool, a),
+        "list-history" => {
+            let limit = arg_u64(a, 1, 500)? as usize;
+            let history = QueryHistory::new().map_err(|e| e.to_string())?;
+            let entries = history.list(arg_str(a, 0)?, limit);
+            to_value(&entries.map_err(|e| e.to_string())?)
+        }
+        "clear-history" => {
+            let history = QueryHistory::new().map_err(|e| e.to_string())?;
+            history.clear().map_err(|e| e.to_string())?;
+            Ok(Value::Bool(true))
+        }
+        "load-workspace" => Ok(workspace::load()),
+        "save-workspace" => {
+            let value = a.first().ok_or("missing workspace")?;
+            workspace::save(value).map_err(|e| e.to_string())?;
             Ok(Value::Bool(true))
         }
         "list-schema" => handle_list_schema(pool, arg_str(a, 0)?),
@@ -505,18 +578,72 @@ fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
 fn runs_on_reader_thread(command: &str) -> bool {
     matches!(
         command,
-        "cancel-connect" | "disconnect-connection" | "cancel-query" | "close-session"
+        "cancel-connect"
+            | "disconnect-connection"
+            | "cancel-query"
+            | "close-session"
+            | "save-workspace"
     )
 }
 
-/// Args: [connection_id, database, sql, session_id]
-fn begin_query(daemon: &Daemon, args: &[Value]) -> Result<(PendingQuery, String), String> {
+struct QueryRequest {
+    query: PendingQuery,
+    connection_id: String,
+    database: String,
+    sql: String,
+    autocommit: bool,
+}
+
+/// Args: [connection_id, database, sql, session_id, autocommit]
+fn begin_query(daemon: &Daemon, args: &[Value]) -> Result<QueryRequest, String> {
     let connection_id = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
     let sql = arg_str(args, 2)?;
     let session_id = arg_str(args, 3)?;
     let query = daemon.sessions.begin(session_id, connection_id, database)?;
-    Ok((query, sql.to_string()))
+    Ok(QueryRequest {
+        query,
+        connection_id: connection_id.to_string(),
+        database: database.to_string(),
+        sql: sql.to_string(),
+        autocommit: args.get(4).and_then(Value::as_bool).unwrap_or(true),
+    })
+}
+
+fn run_query(daemon: &Daemon, stdout: &Mutex<io::Stdout>, id: String, request: QueryRequest) {
+    let started = SystemTime::now();
+    let clock = Instant::now();
+    let (result, transaction) = request
+        .query
+        .run(&daemon.pool, &request.sql, request.autocommit);
+    let entry = HistoryEntry {
+        time: started
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+        connection_id: request.connection_id,
+        database: request.database,
+        sql: request.sql,
+        duration_ms: clock.elapsed().as_millis() as u64,
+        status: match &result {
+            Ok(_) => "ok",
+            Err(QueryError::Cancelled(_)) => "stopped",
+            Err(_) => "failed",
+        }
+        .to_string(),
+        rows: result.as_ref().map_or(0, |r| r.rows_affected),
+    };
+    let result = result.map(query_result_payload).map_err(CommandError::from);
+    let response = DaemonResponse {
+        transaction: Some(transaction),
+        ..DaemonResponse::from_result(id, result)
+    };
+    write_response(stdout, &response);
+    if controls_transaction(&entry.sql) {
+        return;
+    }
+    if let Err(error) = QueryHistory::new().and_then(|history| history.append(&entry)) {
+        eprintln!("could not save the query history: {error}");
+    }
 }
 
 pub fn run_daemon() -> Result<(), String> {
@@ -573,14 +700,12 @@ pub fn run_daemon() -> Result<(), String> {
         let active_w = Arc::clone(&active_workers);
         active_workers.fetch_add(1, Ordering::SeqCst);
         thread::spawn(move || {
-            let result = match query {
-                Some((query, sql)) => query
-                    .run(&daemon_w.pool, &sql)
-                    .map(query_result_payload)
-                    .map_err(CommandError::from),
-                None => run_command(&daemon_w, &request).map_err(CommandError::from),
-            };
-            write_response(&stdout_w, &DaemonResponse::from_result(request.id, result));
+            if let Some(query) = query {
+                run_query(&daemon_w, &stdout_w, request.id, query);
+            } else {
+                let result = run_command(&daemon_w, &request).map_err(CommandError::from);
+                write_response(&stdout_w, &DaemonResponse::from_result(request.id, result));
+            }
             active_w.fetch_sub(1, Ordering::SeqCst);
         });
     }

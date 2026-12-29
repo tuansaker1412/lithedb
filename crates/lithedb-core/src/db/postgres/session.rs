@@ -4,13 +4,17 @@ use sqlx::postgres::PgConnection;
 use sqlx::{ConnectOptions, Connection, Executor, Statement};
 
 use crate::db::session::{
-    collect_rows, is_plain_read, transaction_after, QueryCanceller, QueryError, QuerySession,
+    check_autocommit_change, collect_rows, controls_transaction, is_plain_read, QueryCanceller,
+    QueryError, QuerySession, TransactionState,
 };
+
+const SAVEPOINT: &str = "lithedb_read";
 
 pub(super) struct PgSession {
     conn: PgConnection,
     canceller: Arc<PgCanceller>,
-    in_transaction: bool,
+    autocommit: bool,
+    transaction: TransactionState,
 }
 
 struct PgCanceller {
@@ -45,20 +49,95 @@ impl PgSession {
                 options,
                 backend_pid,
             }),
-            in_transaction: false,
+            autocommit: true,
+            transaction: TransactionState::None,
         })
+    }
+}
+
+/// PREPARE TRANSACTION ends the transaction without a commit or rollback.
+fn starts_with_prepare(sql: &str) -> bool {
+    crate::db::session::first_keyword(sql) == "prepare"
+}
+
+impl PgSession {
+    /// Stopping or failing a read would abort the user's transaction. The savepoint keeps
+    /// the changes made before it.
+    async fn run_guarded_read(
+        &mut self,
+        sql: &str,
+        max_rows: u64,
+    ) -> Result<QueryResult, QueryError> {
+        self.conn
+            .execute(format!("SAVEPOINT {SAVEPOINT}").as_str())
+            .await?;
+        let canceller = Some(self.canceller.as_ref() as &dyn QueryCanceller);
+        let result = run_statement(&mut self.conn, sql, max_rows, Some(canceller)).await;
+        if matches!(result, Err(QueryError::ConnectionLost(_))) {
+            return result;
+        }
+        let release = format!("RELEASE SAVEPOINT {SAVEPOINT}");
+        if self.conn.execute(release.as_str()).await.is_err() {
+            self.conn
+                .execute(format!("ROLLBACK TO SAVEPOINT {SAVEPOINT}").as_str())
+                .await?;
+            self.conn.execute(release.as_str()).await?;
+        }
+        result
+    }
+
+    /// Asks the server, because a failed COMMIT also ends the transaction. Outside of a
+    /// transaction both functions return the start of this very statement. That only holds
+    /// for the simple query protocol, so the SQL is sent as plain text.
+    async fn probe_transaction(&mut self) -> Result<TransactionState, QueryError> {
+        let probe = self
+            .conn
+            .fetch_one("SELECT now() <> statement_timestamp()")
+            .await;
+        match probe {
+            Ok(row) if row.try_get::<bool, _>(0)? => Ok(TransactionState::Open),
+            Ok(_) => Ok(TransactionState::None),
+            Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("25P02") => {
+                Ok(TransactionState::Failed)
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 }
 
 #[async_trait]
 impl QuerySession for PgSession {
     async fn run(&mut self, sql: &str, max_rows: u64) -> Result<QueryResult, QueryError> {
-        // Cancelling inside an explicit transaction would abort the whole transaction.
-        let stoppable = is_plain_read(sql) && !self.in_transaction;
-        let canceller = stoppable.then_some(self.canceller.as_ref() as &dyn QueryCanceller);
-        let result = run_statement(&mut self.conn, sql, max_rows, Some(canceller)).await?;
-        self.in_transaction = transaction_after(sql, self.in_transaction);
-        Ok(result)
+        let control = controls_transaction(sql);
+        if !self.autocommit && !control && self.transaction == TransactionState::None {
+            self.conn.execute("BEGIN").await?;
+            self.transaction = TransactionState::Open;
+        }
+        let result = if is_plain_read(sql) && self.transaction == TransactionState::Open {
+            self.run_guarded_read(sql, max_rows).await
+        } else {
+            let canceller =
+                is_plain_read(sql).then_some(self.canceller.as_ref() as &dyn QueryCanceller);
+            run_statement(&mut self.conn, sql, max_rows, Some(canceller)).await
+        };
+        let lost = matches!(result, Err(QueryError::ConnectionLost(_)));
+        let may_have_ended = result.is_err() && self.transaction != TransactionState::None;
+        if !lost && (control || may_have_ended || starts_with_prepare(sql)) {
+            self.transaction = self.probe_transaction().await?;
+        }
+        result
+    }
+
+    async fn set_autocommit(&mut self, enabled: bool) -> Result<(), QueryError> {
+        if enabled != self.autocommit {
+            check_autocommit_change(enabled, self.transaction)?;
+            self.autocommit = enabled;
+        }
+        Ok(())
+    }
+
+    fn transaction(&self) -> TransactionState {
+        self.transaction
     }
 
     async fn ping(&mut self) -> Result<(), String> {

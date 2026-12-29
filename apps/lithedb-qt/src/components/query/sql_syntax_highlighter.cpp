@@ -113,13 +113,12 @@ void SqlSyntaxHighlighter::highlightBlock(const QString& text)
     // Handle multi-line comments /* ... */
     setCurrentBlockState(0);
     
-    int startIndex = 0;
-    if (previousBlockState() != 1) {
-        startIndex = text.indexOf("/*");
-    }
+    const bool continued = previousBlockState() == 1;
+    int startIndex = continued ? 0 : static_cast<int>(text.indexOf("/*"));
+    int searchFrom = continued ? 0 : startIndex + 2;
     
     while (startIndex >= 0) {
-        int endIndex = text.indexOf("*/", startIndex + 2);
+        int endIndex = static_cast<int>(text.indexOf("*/", searchFrom));
         int commentLength;
         
         if (endIndex == -1) {
@@ -130,6 +129,7 @@ void SqlSyntaxHighlighter::highlightBlock(const QString& text)
         }
         
         setFormat(startIndex, commentLength, multiLineCommentFormat);
-        startIndex = text.indexOf("/*", startIndex + commentLength);
+        startIndex = static_cast<int>(text.indexOf("/*", startIndex + commentLength));
+        searchFrom = startIndex + 2;
     }
 }

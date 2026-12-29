@@ -4,7 +4,8 @@ use sqlx::mysql::{MySqlConnection, MySqlDatabaseError};
 use sqlx::{ConnectOptions, Connection, Executor, Statement};
 
 use crate::db::session::{
-    collect_rows, first_keyword, is_plain_read, QueryCanceller, QueryError, QuerySession,
+    check_autocommit_change, collect_rows, commits_implicitly, controls_transaction, first_keyword,
+    is_plain_read, transaction_after, QueryCanceller, QueryError, QuerySession, TransactionState,
 };
 
 const ER_UNSUPPORTED_PS: u16 = 1295;
@@ -12,6 +13,8 @@ const ER_UNSUPPORTED_PS: u16 = 1295;
 pub(super) struct MySqlSession {
     conn: MySqlConnection,
     canceller: Arc<MySqlCanceller>,
+    autocommit: bool,
+    transaction: TransactionState,
 }
 
 struct MySqlCanceller {
@@ -45,6 +48,8 @@ impl MySqlSession {
                 options,
                 connection_id,
             }),
+            autocommit: true,
+            transaction: TransactionState::None,
         })
     }
 }
@@ -59,7 +64,34 @@ impl QuerySession for MySqlSession {
         }
         let canceller =
             is_plain_read(sql).then_some(self.canceller.as_ref() as &dyn QueryCanceller);
-        run_statement(&mut self.conn, sql, max_rows, Some(canceller)).await
+        let result = run_statement(&mut self.conn, sql, max_rows, Some(canceller)).await;
+        let open = self.transaction == TransactionState::Open;
+        let open = match &result {
+            _ if commits_implicitly(sql) => false,
+            Err(_) => open,
+            Ok(_) if self.autocommit || controls_transaction(sql) => transaction_after(sql, open),
+            Ok(_) => true,
+        };
+        self.transaction = if open {
+            TransactionState::Open
+        } else {
+            TransactionState::None
+        };
+        result
+    }
+
+    async fn set_autocommit(&mut self, enabled: bool) -> Result<(), QueryError> {
+        if enabled != self.autocommit {
+            check_autocommit_change(enabled, self.transaction)?;
+            let sql = format!("SET autocommit = {}", u8::from(enabled));
+            self.conn.execute(sql.as_str()).await?;
+            self.autocommit = enabled;
+        }
+        Ok(())
+    }
+
+    fn transaction(&self) -> TransactionState {
+        self.transaction
     }
 
     async fn ping(&mut self) -> Result<(), String> {

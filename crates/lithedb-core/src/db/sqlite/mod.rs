@@ -122,6 +122,22 @@ impl DatabaseDriver for SqliteDriver {
             .collect())
     }
 
+    async fn list_all_columns(&self, _database: &str) -> Result<Vec<(String, String)>, String> {
+        let pool = self.get_pool().await?;
+        let rows = sqlx::query(
+            "SELECT m.name, c.name FROM sqlite_master m JOIN pragma_table_info(m.name) c \
+             WHERE m.type IN ('table', 'view') AND m.name NOT LIKE 'sqlite_%' \
+             ORDER BY m.name, c.cid",
+        )
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| Some((r.try_get(0).ok()?, r.try_get(1).ok()?)))
+            .collect())
+    }
+
     async fn list_foreign_keys(
         &self,
         _database: &str,

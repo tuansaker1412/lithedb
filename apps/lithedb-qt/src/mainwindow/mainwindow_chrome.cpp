@@ -432,6 +432,8 @@ void MainWindow::build_toolbar()
     databaseMenu->addAction(newDatabaseAction);
     databaseMenu->addAction(dropDatabaseAction);
 
+    build_query_menu();
+
     auto* viewMenu = menuBar()->addMenu("&View");
     viewMenu->addAction(refreshSchemaAction);
     viewMenu->addAction(reloadTableAction);
@@ -503,7 +505,6 @@ void MainWindow::build_central_layout()
     sidebar_->setMinimumWidth(MinSidebarWidth);
 
     query_stack_ = new QStackedWidget(query_result_splitter_);
-    query_stack_->setMinimumHeight(MinQueryPaneHeight);
     query_tabs_ = new QTabWidget;
     query_tabs_->setDocumentMode(true);
     query_tabs_->setTabsClosable(true);
@@ -549,7 +550,7 @@ void MainWindow::build_central_layout()
     query_result_splitter_->setStretchFactor(0, 1);
     query_result_splitter_->setStretchFactor(1, 2);
     main_splitter_->setSizes({260, 940});
-    query_result_splitter_->setSizes({300, 500});
+    query_result_splitter_->setSizes({360, 440});
 
     rootLayout->addWidget(main_splitter_, 1);
     setCentralWidget(central);

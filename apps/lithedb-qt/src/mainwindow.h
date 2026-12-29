@@ -1,11 +1,15 @@
 #pragma once
 
 #include "models/query_tab_state.h"
+#include "models/sql_completion.h"
 
+#include <QHash>
 #include <QMainWindow>
 #include <QMap>
 #include <QSet>
 #include <QString>
+#include <functional>
+#include <memory>
 #include <vector>
 
 class QAbstractItemModel;
@@ -31,6 +35,7 @@ class ConnectionSidebarWidget;
 class QueryEditorTabWidget;
 class QueryResultWidget;
 class TablePageWidget;
+struct StatementRun;
 
 class MainWindow : public QMainWindow
 {
@@ -49,7 +54,31 @@ private:
     void seed_sidebar();
     void seed_query_tabs();
     void seed_data_tabs();
-    void create_query_tab(const QString& title = QString());
+    QueryEditorTabWidget* create_query_tab(const QString& title = QString());
+    enum class RunMode { Current, Script };
+    void run_query(QWidget* page, RunMode mode);
+    void run_next_statement(const std::shared_ptr<StatementRun>& run);
+    void finish_statement_run(const std::shared_ptr<StatementRun>& run, const QString& summary);
+    QueryResultWidget* query_result_page(const StatementRun& run, const QString& sql);
+    void end_transaction(QueryEditorTabWidget* tab, const QString& command, std::function<void()> done = {});
+    void toggle_autocommit(QueryEditorTabWidget* tab, bool enabled);
+    /// Asks before an action that would roll back open transactions. An empty id means every connection.
+    bool confirm_discard_transactions(const QString& connectionId, const QString& action);
+    void reset_transactions(const QString& connectionId);
+
+    void build_query_menu();
+    void open_sql_file();
+    void open_sql_path(const QString& path);
+    bool save_query_tab(QueryEditorTabWidget* tab, bool chooseName);
+    void update_query_tab_title(QueryEditorTabWidget* tab);
+    void format_query(QueryEditorTabWidget* tab);
+    void show_history_dialog();
+    QString connection_driver(const QString& connectionId) const;
+    void refresh_completions(QueryEditorTabWidget* tab);
+    void invalidate_completions(const QString& connectionId);
+    void restore_workspace();
+    void schedule_workspace_save();
+    void save_workspace();
     void close_active_query_tab();
     void stop_query_for_page(QWidget* page);
     void update_query_editor_visibility();
@@ -72,7 +101,6 @@ private:
     void create_database_dialog(const QString& connectionId = QString());
     void drop_database_dialog(const QString& connectionId = QString(), const QString& databaseName = QString());
     void load_schema_for_connection(const QString& connectionId);
-    void execute_query_for_page(QWidget* page);
     void copy_query_result_cell(QueryResultWidget* widget);
     void copy_query_result_row_json(QueryResultWidget* widget);
     void copy_query_result_row_csv(QueryResultWidget* widget);
@@ -152,6 +180,10 @@ private:
     QWidget* resize_cursor_widget_ = nullptr;
     std::vector<lith_models::QueryTabState> query_tab_states_;
     int running_query_count_ = 0;
+    int next_query_number_ = 1;
+    QHash<QString, lith_models::SqlCompletionSchemaPtr> completion_schemas_;
+    QTimer* workspace_timer_ = nullptr;
+    bool workspace_loaded_ = false;
     QMap<QString, LoadingConnection> loading_connections_;
     QTimer* loading_animation_timer_ = nullptr;
 };

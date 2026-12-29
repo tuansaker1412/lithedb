@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::{cancel_after, connect, run, scalar, server_config};
 use lithedb_core::config::connection::{ConnectionConfig, DriverType};
-use lithedb_core::db::session::QueryError;
+use lithedb_core::db::session::{QueryError, TransactionState};
 
 fn config() -> ConnectionConfig {
     server_config(DriverType::PostgreSQL, "TEST_PG", 5432)
@@ -141,4 +141,60 @@ async fn postgres_missing_database_is_an_error_test() {
         .err()
         .expect("must not fall back to another database");
     assert!(error.contains("does not exist"), "{error}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn postgres_manual_commit_test() {
+    let driver = connect(&config()).await;
+    let mut session = driver.open_session("").await.expect("session");
+    let s = session.as_mut();
+    run(s, "CREATE TEMP TABLE t (id int PRIMARY KEY, parent int REFERENCES pg_temp.t DEFERRABLE INITIALLY DEFERRED)")
+        .await
+        .expect("create");
+    s.set_autocommit(false).await.expect("manual");
+    assert_eq!(s.transaction(), TransactionState::None);
+    run(s, "INSERT INTO t VALUES (1)").await.expect("insert");
+    assert_eq!(s.transaction(), TransactionState::Open);
+    assert!(s.set_autocommit(true).await.is_err());
+
+    // A failing, stopped or truncated read keeps the open transaction usable.
+    run(s, "SELECT missing FROM t").await.expect_err("typo");
+    assert_eq!(s.transaction(), TransactionState::Open);
+    let (stopped, _) = cancel_after(s, "SELECT pg_sleep(60)", Duration::from_millis(200)).await;
+    assert!(matches!(stopped, Err(QueryError::Cancelled(_))));
+    assert_eq!(s.transaction(), TransactionState::Open);
+    let start = std::time::Instant::now();
+    let huge = run(
+        s,
+        "SELECT a FROM generate_series(1, 100000) a, generate_series(1, 100000) b",
+    )
+    .await
+    .expect("huge");
+    assert!(huge.truncated && start.elapsed() < Duration::from_secs(8));
+    assert_eq!(scalar(s, "SELECT count(*) FROM t").await, "1");
+
+    run(s, "INSERT INTO t VALUES (1)")
+        .await
+        .expect_err("duplicate");
+    assert_eq!(s.transaction(), TransactionState::Failed);
+    run(s, "ROLLBACK").await.expect("rollback");
+    assert_eq!(s.transaction(), TransactionState::None);
+    assert_eq!(scalar(s, "SELECT count(*) FROM t").await, "0");
+    run(s, "COMMIT").await.expect("commit");
+
+    // A deferred constraint makes COMMIT itself fail, which also ends the transaction.
+    run(s, "INSERT INTO t VALUES (2, 99)")
+        .await
+        .expect("insert");
+    run(s, "COMMIT").await.expect_err("deferred constraint");
+    assert_eq!(s.transaction(), TransactionState::None);
+
+    run(s, "INSERT INTO t VALUES (3)").await.expect("insert");
+    run(s, "COMMIT").await.expect("commit");
+    s.set_autocommit(true).await.expect("auto");
+    assert_eq!(scalar(s, "SELECT count(*) FROM t").await, "1");
+    assert_eq!(s.transaction(), TransactionState::None);
+    run(s, "BEGIN").await.expect("begin");
+    assert_eq!(s.transaction(), TransactionState::Open);
 }

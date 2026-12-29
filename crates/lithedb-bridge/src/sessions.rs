@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use lithedb_core::config::settings;
 use lithedb_core::db::driver::QueryResult;
-use lithedb_core::db::session::{cancel_requested, run_cancellable, QueryError, QuerySession};
+use lithedb_core::db::session::{
+    cancel_requested, run_cancellable, QueryError, QuerySession, TransactionState,
+};
 use lithedb_core::state::runtime::runtime;
 use tokio::sync::watch;
 
@@ -34,6 +36,13 @@ struct Session {
 impl Session {
     fn lock(&self) -> MutexGuard<'_, SessionState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn transaction(&self) -> TransactionState {
+        self.lock()
+            .connection
+            .as_ref()
+            .map_or(TransactionState::None, |(session, _)| session.transaction())
     }
 
     fn close(&self) {
@@ -77,6 +86,12 @@ impl SessionRegistry {
                 return Err("A query is already running in this tab".to_string());
             }
             if existing.connection_id != connection_id || existing.database != database {
+                if existing.transaction() != TransactionState::None {
+                    return Err(
+                        "Commit or roll back the open transaction before switching databases"
+                            .to_string(),
+                    );
+                }
                 sessions.remove(session_id);
                 existing.close();
             }
@@ -118,13 +133,14 @@ impl SessionRegistry {
         self.close_where(|session| session.connection_id == connection_id);
     }
 
-    /// Closes idle tabs on a database that is about to be dropped. Running queries are
-    /// left alone, so the server refuses the drop instead of losing the user's work.
+    /// Closes idle tabs on a database that is about to be dropped. Running queries and open
+    /// transactions are left alone, so the server refuses the drop instead of losing the user's work.
     pub fn close_idle_on_database(&self, connection_id: &str, database: &str) {
         self.close_where(|session| {
             session.connection_id == connection_id
                 && session.database == database
                 && session.lock().running.is_none()
+                && session.transaction() == TransactionState::None
         });
     }
 
@@ -148,9 +164,17 @@ impl SessionRegistry {
 }
 
 impl PendingQuery {
-    pub fn run(self, pool: &ConnectionPool, sql: &str) -> Result<QueryResult, QueryError> {
+    pub fn run(
+        self,
+        pool: &ConnectionPool,
+        sql: &str,
+        autocommit: bool,
+    ) -> (Result<QueryResult, QueryError>, TransactionState) {
         let connection = self.session.lock().connection.take();
-        let (result, connection) = self.execute(pool, connection, sql);
+        let (result, connection) = self.execute(pool, connection, sql, autocommit);
+        let transaction = connection
+            .as_ref()
+            .map_or(TransactionState::None, |(session, _)| session.transaction());
 
         let mut state = self.session.lock();
         state.running = None;
@@ -159,7 +183,7 @@ impl PendingQuery {
         } else {
             state.connection = connection;
         }
-        result
+        (result, transaction)
     }
 
     fn execute(
@@ -167,17 +191,22 @@ impl PendingQuery {
         pool: &ConnectionPool,
         connection: Option<Connection>,
         sql: &str,
+        autocommit: bool,
     ) -> (Result<QueryResult, QueryError>, Option<Connection>) {
         let mut session = match self.ready_connection(pool, connection) {
             Ok(session) => session,
             Err(error) => return (Err(error), None),
         };
-        let result = runtime().block_on(run_cancellable(
-            session.as_mut(),
-            sql,
-            settings::max_query_rows(),
-            self.signal.clone(),
-        ));
+        let result = runtime().block_on(async {
+            session.set_autocommit(autocommit).await?;
+            run_cancellable(
+                session.as_mut(),
+                sql,
+                settings::max_query_rows(),
+                self.signal.clone(),
+            )
+            .await
+        });
         match result {
             Err(QueryError::Cancelled(_)) if *self.signal.borrow() => (
                 Err(QueryError::Cancelled(CANCELLED.to_string())),

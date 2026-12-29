@@ -135,6 +135,22 @@ impl DatabaseDriver for MySqlDriver {
             .collect())
     }
 
+    async fn list_all_columns(&self, database: &str) -> Result<Vec<(String, String)>, String> {
+        let pool = self.get_pool().await?;
+        let rows = sqlx::query(
+            "SELECT table_name, column_name FROM information_schema.columns \
+             WHERE table_schema = ? ORDER BY table_name, ordinal_position LIMIT 50000",
+        )
+        .bind(database)
+        .fetch_all(&pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(rows
+            .iter()
+            .filter_map(|r| Some((r.try_get(0).ok()?, r.try_get(1).ok()?)))
+            .collect())
+    }
+
     async fn list_foreign_keys(
         &self,
         database: &str,

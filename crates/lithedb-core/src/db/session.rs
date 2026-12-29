@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::Serialize;
 use tokio::sync::watch;
 use tokio::time::{sleep, timeout};
 
@@ -56,6 +57,16 @@ impl From<sqlx::Error> for QueryError {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransactionState {
+    #[default]
+    None,
+    Open,
+    /// PostgreSQL only: an error aborted the transaction and only a rollback can end it.
+    Failed,
+}
+
 #[async_trait]
 pub trait QueryCanceller: Send + Sync {
     /// Asks the server to stop whatever statement the session is running.
@@ -66,6 +77,10 @@ pub trait QueryCanceller: Send + Sync {
 #[async_trait]
 pub trait QuerySession: Send {
     async fn run(&mut self, sql: &str, max_rows: u64) -> Result<QueryResult, QueryError>;
+    /// With auto-commit off, the next statement opens a transaction that stays open until
+    /// the user commits or rolls back.
+    async fn set_autocommit(&mut self, enabled: bool) -> Result<(), QueryError>;
+    fn transaction(&self) -> TransactionState;
     async fn ping(&mut self) -> Result<(), String>;
     fn canceller(&self) -> Arc<dyn QueryCanceller>;
     async fn close(self: Box<Self>);
@@ -181,6 +196,36 @@ pub(crate) fn is_plain_read(sql: &str) -> bool {
             "insert" | "update" | "delete" | "merge" | "replace" | "into" | "call"
         )
     })
+}
+
+pub fn controls_transaction(sql: &str) -> bool {
+    matches!(
+        first_keyword(sql).as_str(),
+        "begin" | "start" | "commit" | "end" | "abort" | "rollback"
+    )
+}
+
+pub(crate) fn check_autocommit_change(
+    enabled: bool,
+    transaction: TransactionState,
+) -> Result<(), QueryError> {
+    if enabled && transaction != TransactionState::None {
+        return Err(QueryError::Failed(
+            "Commit or roll back the open transaction before turning auto-commit on.".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// MySQL statements that commit the open transaction on their own.
+pub(crate) fn commits_implicitly(sql: &str) -> bool {
+    let words = words(sql);
+    let word = |index: usize| words.get(index).map(String::as_str);
+    match word(0) {
+        Some("create" | "drop") => word(1) != Some("temporary"),
+        Some("alter" | "truncate" | "rename" | "grant" | "revoke") => true,
+        _ => false,
+    }
 }
 
 /// Tracks explicit transactions from the statements the user runs.

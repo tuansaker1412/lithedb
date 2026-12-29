@@ -47,8 +47,14 @@ qt_add_executable(lithedb-qt
     src/bridge_client.h
     src/bridge_utils.cpp
     src/bridge_utils.h
+    src/components/query/find_replace_bar.cpp
+    src/components/query/find_replace_bar.h
     src/components/query/query_editor_tab_widget.cpp
     src/components/query/query_editor_tab_widget.h
+    src/components/query/script_log_widget.cpp
+    src/components/query/script_log_widget.h
+    src/components/query/sql_editor.cpp
+    src/components/query/sql_editor.h
     src/components/query/sql_syntax_highlighter.cpp
     src/components/query/sql_syntax_highlighter.h
     src/components/query/query_result_widget.cpp
@@ -67,6 +73,8 @@ qt_add_executable(lithedb-qt
     src/connection_dialog.h
     src/dialogs/about_dialog.cpp
     src/dialogs/about_dialog.h
+    src/dialogs/history_dialog.cpp
+    src/dialogs/history_dialog.h
     src/dialogs/preferences_dialog.cpp
     src/dialogs/preferences_dialog.h
     src/dialogs/shortcuts_dialog.cpp
@@ -78,6 +86,7 @@ qt_add_executable(lithedb-qt
     src/main.cpp
     src/mainwindow/mainwindow_chrome.cpp
     src/mainwindow/mainwindow_connections.cpp
+    src/mainwindow/mainwindow_editor.cpp
     src/mainwindow/mainwindow_query.cpp
     src/mainwindow/mainwindow_shared.cpp
     src/mainwindow/mainwindow_shared.h
@@ -88,6 +97,7 @@ qt_add_executable(lithedb-qt
     src/models/query_tab_state.h
     src/models/result_table_model.cpp
     src/models/result_table_model.h
+    src/models/sql_completion.h
     src/row_editor_dialog.cpp
     src/row_editor_dialog.h
     src/resources.qrc

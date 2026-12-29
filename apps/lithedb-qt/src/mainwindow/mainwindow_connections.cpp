@@ -95,6 +95,9 @@ void MainWindow::open_connection_dialog(const QString& connectionId)
             return;
         }
     }
+    if (isEdit && !confirm_discard_transactions(connectionId, tr("Editing this connection"))) {
+        return;
+    }
     const auto result = lith_dialogs::show_connection_dialog(this, bridge_binary_path(), initial, isEdit);
     if (!result.has_value()) {
         return;
@@ -182,10 +185,11 @@ void MainWindow::refresh_query_connection_dropdowns()
             auto* item = connection_model_->item(row);
             connectionCombo->addItem(item->data(RoleBaseName).toString(), item->data(RoleConnectionId));
         }
-        if (!selectedConnectionId.isEmpty()) {
-            const int restoredIndex = connectionCombo->findData(selectedConnectionId);
+        for (const auto& connectionId : {tab.widget->preferred_connection(), selectedConnectionId}) {
+            const int restoredIndex = connectionId.isEmpty() ? -1 : connectionCombo->findData(connectionId);
             if (restoredIndex >= 0) {
                 connectionCombo->setCurrentIndex(restoredIndex);
+                break;
             }
         }
     }
@@ -205,7 +209,11 @@ void MainWindow::refresh_query_database_dropdowns()
         const QSignalBlocker blocker(*databaseCombo);
         databaseCombo->clear();
         const bool enabled = !connected_connection_ids_.isEmpty() && connected_connection_ids_.contains(selectedConnectionId);
-        databaseCombo->setEnabled(enabled);
+        const auto set_available = [&](bool available) {
+            databaseCombo->setProperty("hasDatabases", available);
+            databaseCombo->setEnabled(available && tab.widget->can_switch_database());
+        };
+        set_available(enabled);
         if (!enabled) {
             databaseCombo->addItem("Connect first");
             continue;
@@ -228,7 +236,7 @@ void MainWindow::refresh_query_database_dropdowns()
 
         if (databaseNames.isEmpty()) {
             databaseCombo->addItem("No databases loaded");
-            databaseCombo->setEnabled(false);
+            set_available(false);
             continue;
         }
 
@@ -236,10 +244,14 @@ void MainWindow::refresh_query_database_dropdowns()
             databaseCombo->addItem(databaseName);
         }
 
-        const int restoredIndex = databaseCombo->findText(previousDatabase);
-        if (restoredIndex >= 0) {
-            databaseCombo->setCurrentIndex(restoredIndex);
+        for (const auto& database : {tab.widget->preferred_database(), previousDatabase}) {
+            const int restoredIndex = database.isEmpty() ? -1 : databaseCombo->findText(database);
+            if (restoredIndex >= 0) {
+                databaseCombo->setCurrentIndex(restoredIndex);
+                break;
+            }
         }
+        refresh_completions(tab.widget);
     }
 }
 
@@ -252,6 +264,9 @@ void MainWindow::delete_selected_connection()
     }
     const auto connectionId = item->data(RoleConnectionId).toString();
     const auto connectionName = item->data(RoleBaseName).toString();
+    if (!confirm_discard_transactions(connectionId, tr("Deleting this connection"))) {
+        return;
+    }
     const auto button = QMessageBox::warning(
         this, "Delete Connection",
         QString("Delete \"%1\" from saved connections?\n\nThis removes the saved profile and stored password.").arg(connectionName),
@@ -389,6 +404,8 @@ void MainWindow::disconnect_active_connection()
 
     stop_connection_loading_animation(connectionId);
     connected_connection_ids_.remove(connectionId);
+    reset_transactions(connectionId);
+    invalidate_completions(connectionId);
     close_tabs_for_connection(connectionId);
     BridgeClient::instance()->send_command("disconnect-connection", {connectionId}, nullptr);
     if (current_connection_id_ == connectionId) {
@@ -480,6 +497,7 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
         return;
     }
     connectionItem->removeRows(0, connectionItem->rowCount());
+    invalidate_completions(connectionId);
     start_connection_loading_animation(connectionId, connectionItem);
     refresh_connection_buttons();
     status_label_->setText(QString("Loading schema for %1... (Cancel to abort)").arg(connectionItem->data(RoleBaseName).toString()));
@@ -698,7 +716,13 @@ void MainWindow::seed_sidebar()
     });
     connect(sidebar_, &ConnectionSidebarWidget::deleteConnectionRequested, this, [this]() { delete_selected_connection(); });
     connect(sidebar_, &ConnectionSidebarWidget::connectRequested, this, [this]() { connect_selected_connection(); });
-    connect(sidebar_, &ConnectionSidebarWidget::disconnectRequested, this, [this]() { disconnect_active_connection(); });
+    connect(sidebar_, &ConnectionSidebarWidget::disconnectRequested, this, [this]() {
+        const auto* item = selected_connection_item();
+        const auto connectionId = item ? item->data(RoleConnectionId).toString() : QString();
+        if (connectionId.isEmpty() || confirm_discard_transactions(connectionId, tr("Disconnecting"))) {
+            disconnect_active_connection();
+        }
+    });
     connect(sidebar_, &ConnectionSidebarWidget::createDatabaseRequested, this, [this](const QString& connectionId) {
         create_database_dialog(connectionId);
     });

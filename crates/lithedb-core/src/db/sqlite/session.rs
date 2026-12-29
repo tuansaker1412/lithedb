@@ -5,7 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{ConnectOptions, Connection, Executor, Statement};
 
-use crate::db::session::{collect_rows, is_plain_read, QueryCanceller, QueryError, QuerySession};
+use crate::db::session::{
+    check_autocommit_change, collect_rows, controls_transaction, is_plain_read, QueryCanceller,
+    QueryError, QuerySession, TransactionState,
+};
 
 /// SQLite checks for cancellation once per this many virtual machine instructions.
 const PROGRESS_INTERVAL: i32 = 1000;
@@ -13,6 +16,8 @@ const PROGRESS_INTERVAL: i32 = 1000;
 pub(super) struct SqliteSession {
     conn: SqliteConnection,
     canceller: Arc<SqliteCanceller>,
+    autocommit: bool,
+    transaction: TransactionState,
 }
 
 #[derive(Default)]
@@ -39,7 +44,27 @@ impl SqliteSession {
             .set_progress_handler(PROGRESS_INTERVAL, move || {
                 !watched.interrupted.load(Ordering::SeqCst)
             });
-        Ok(Self { conn, canceller })
+        Ok(Self {
+            conn,
+            canceller,
+            autocommit: true,
+            transaction: TransactionState::None,
+        })
+    }
+}
+
+impl SqliteSession {
+    /// Asks SQLite, because some errors roll the whole transaction back.
+    async fn read_transaction(&mut self) -> Result<TransactionState, QueryError> {
+        let mut handle = self.conn.lock_handle().await?;
+        // SAFETY: the lock keeps the connection open and idle during the call.
+        let autocommit =
+            unsafe { libsqlite3_sys::sqlite3_get_autocommit(handle.as_raw_handle().as_ptr()) };
+        Ok(if autocommit == 0 {
+            TransactionState::Open
+        } else {
+            TransactionState::None
+        })
     }
 }
 
@@ -47,6 +72,12 @@ impl SqliteSession {
 impl QuerySession for SqliteSession {
     async fn run(&mut self, sql: &str, max_rows: u64) -> Result<QueryResult, QueryError> {
         self.canceller.interrupted.store(false, Ordering::SeqCst);
+        if !self.autocommit
+            && !controls_transaction(sql)
+            && self.transaction == TransactionState::None
+        {
+            self.conn.execute("BEGIN").await?;
+        }
         let result = run_statement(&mut self.conn, sql, max_rows).await;
         let unfinished = match &result {
             Ok(result) => result.truncated && is_plain_read(sql),
@@ -59,7 +90,20 @@ impl QuerySession for SqliteSession {
             self.canceller.interrupted.store(true, Ordering::SeqCst);
             self.conn.ping().await?;
         }
+        self.transaction = self.read_transaction().await?;
         result
+    }
+
+    async fn set_autocommit(&mut self, enabled: bool) -> Result<(), QueryError> {
+        if enabled != self.autocommit {
+            check_autocommit_change(enabled, self.transaction)?;
+            self.autocommit = enabled;
+        }
+        Ok(())
+    }
+
+    fn transaction(&self) -> TransactionState {
+        self.transaction
     }
 
     async fn ping(&mut self) -> Result<(), String> {
