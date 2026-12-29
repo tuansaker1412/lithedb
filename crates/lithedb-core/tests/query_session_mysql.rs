@@ -194,3 +194,67 @@ async fn mysql_lists_columns_for_completion_test() {
         .expect("columns");
     assert!(columns.contains(&("threads".to_string(), "THREAD_ID".to_string())));
 }
+
+#[tokio::test]
+#[ignore]
+async fn mysql_reads_catalog_and_text_test() {
+    let driver = connect(&config()).await;
+    let table = "lithedb_catalog_test";
+    let _ = driver
+        .execute_query(&format!("DROP TABLE IF EXISTS {table}"))
+        .await;
+    driver
+        .execute_query(&format!(
+            "CREATE TABLE {table} (id INT PRIMARY KEY, raw VARBINARY(4), \
+             label VARCHAR(20) COLLATE utf8mb4_bin, KEY label_index (label))"
+        ))
+        .await
+        .expect("create");
+    let database = config().database;
+    let tables = driver.list_tables(&database).await.expect("tables");
+    assert!(tables.contains(&table.to_string()), "{tables:?}");
+    let columns = driver
+        .list_columns(&database, table)
+        .await
+        .expect("columns");
+    assert_eq!(columns[1].data_type, "varbinary(4)");
+    assert!(columns[0].is_primary_key);
+    let indexes = driver
+        .list_indexes(&database, table)
+        .await
+        .expect("indexes");
+    assert!(indexes.iter().any(|i| i.columns == ["label"]));
+
+    driver
+        .execute_query(&format!(
+            "INSERT INTO {table} VALUES (1, 0xDEADBEEF, 'tiếng Việt')"
+        ))
+        .await
+        .expect("insert");
+    let expected = [
+        Some("1".to_string()),
+        Some("0xDEADBEEF".to_string()),
+        Some("tiếng Việt".to_string()),
+    ];
+    let page = driver
+        .fetch_table_data(table, 0, 10, None)
+        .await
+        .expect("page");
+    assert_eq!(page.rows[0], expected);
+    let result = driver
+        .execute_query(&format!(
+            "SELECT raw, label, CAST('-12:34:56' AS TIME) FROM {table}"
+        ))
+        .await
+        .expect("select");
+    let row: Vec<_> = result.rows[0]
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(row, ["0xdeadbeef", "tiếng Việt", "-12:34:56"]);
+    driver
+        .execute_query(&format!("DROP TABLE {table}"))
+        .await
+        .expect("drop");
+}

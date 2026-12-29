@@ -80,10 +80,7 @@ impl DatabaseDriver for MySqlDriver {
             .fetch_all(&pool)
             .await
             .map_err(|e| e.to_string())?;
-        Ok(rows
-            .iter()
-            .filter_map(|r| r.try_get::<String, _>(0).ok())
-            .collect())
+        Ok(rows.iter().filter_map(|r| Self::text(r, 0)).collect())
     }
 
     async fn list_tables(&self, database: &str) -> Result<Vec<String>, String> {
@@ -96,10 +93,7 @@ impl DatabaseDriver for MySqlDriver {
         .await
         .map_err(|e| e.to_string())?;
 
-        Ok(rows
-            .iter()
-            .filter_map(|r| r.try_get::<String, _>(0).ok())
-            .collect())
+        Ok(rows.iter().filter_map(|r| Self::text(r, 0)).collect())
     }
 
     async fn list_columns(&self, database: &str, table: &str) -> Result<Vec<ColumnInfo>, String> {
@@ -126,8 +120,8 @@ impl DatabaseDriver for MySqlDriver {
         Ok(rows
             .iter()
             .map(|r| ColumnInfo {
-                name: r.try_get::<String, _>(0).unwrap_or_default(),
-                data_type: r.try_get::<String, _>(1).unwrap_or_default(),
+                name: Self::text(r, 0).unwrap_or_default(),
+                data_type: Self::text(r, 1).unwrap_or_default(),
                 nullable: r.try_get::<bool, _>(2).unwrap_or(false),
                 is_primary_key: r.try_get::<bool, _>(3).unwrap_or(false),
                 auto_increment: r.try_get::<bool, _>(4).unwrap_or(false),
@@ -147,7 +141,7 @@ impl DatabaseDriver for MySqlDriver {
         .map_err(|e| e.to_string())?;
         Ok(rows
             .iter()
-            .filter_map(|r| Some((r.try_get(0).ok()?, r.try_get(1).ok()?)))
+            .filter_map(|r| Some((Self::text(r, 0)?, Self::text(r, 1)?)))
             .collect())
     }
 
@@ -180,10 +174,10 @@ impl DatabaseDriver for MySqlDriver {
         Ok(rows
             .iter()
             .map(|r| ForeignKeyInfo {
-                name: r.try_get::<String, _>(0).unwrap_or_default(),
-                column: r.try_get::<String, _>(1).unwrap_or_default(),
-                referenced_table: r.try_get::<String, _>(2).unwrap_or_default(),
-                referenced_column: r.try_get::<String, _>(3).unwrap_or_default(),
+                name: Self::text(r, 0).unwrap_or_default(),
+                column: Self::text(r, 1).unwrap_or_default(),
+                referenced_table: Self::text(r, 2).unwrap_or_default(),
+                referenced_column: Self::text(r, 3).unwrap_or_default(),
             })
             .collect())
     }
@@ -211,9 +205,9 @@ impl DatabaseDriver for MySqlDriver {
 
         let mut indexes: Vec<IndexInfo> = Vec::new();
         for r in rows.iter() {
-            let name = r.try_get::<String, _>(0).unwrap_or_default();
+            let name = Self::text(r, 0).unwrap_or_default();
             let non_unique = r.try_get::<i64, _>(1).unwrap_or(1);
-            let column = r.try_get::<String, _>(2).unwrap_or_default();
+            let column = Self::text(r, 2).unwrap_or_default();
             match indexes.iter_mut().find(|ix| ix.name == name) {
                 Some(ix) => ix.columns.push(column),
                 None => indexes.push(IndexInfo {
@@ -280,8 +274,8 @@ impl DatabaseDriver for MySqlDriver {
         let cols: Vec<(String, String)> = meta
             .iter()
             .filter_map(|r| {
-                let name = r.try_get::<String, _>(0).ok()?;
-                let dtype = r.try_get::<String, _>(1).unwrap_or_default();
+                let name = Self::text(r, 0)?;
+                let dtype = Self::text(r, 1).unwrap_or_default();
                 Some((name, dtype))
             })
             .collect();

@@ -79,14 +79,12 @@ impl QuerySession for SqliteSession {
             self.conn.execute("BEGIN").await?;
         }
         let result = run_statement(&mut self.conn, sql, max_rows).await;
-        let unfinished = match &result {
-            Ok(result) => result.truncated && is_plain_read(sql),
-            Err(_) => true,
-        };
-        if unfinished {
-            // The sqlx 0.7 worker steps a statement again after reporting an error or losing
-            // its reader. Keep it interrupted and wait until it is idle, or an endless query
-            // would restart in the background and block this session.
+        if result
+            .as_ref()
+            .is_ok_and(|r| r.truncated && is_plain_read(sql))
+        {
+            // The worker keeps looking for the next row after its reader is gone. Interrupt it
+            // and wait until it is idle, or an endless query would block this session.
             self.canceller.interrupted.store(true, Ordering::SeqCst);
             self.conn.ping().await?;
         }

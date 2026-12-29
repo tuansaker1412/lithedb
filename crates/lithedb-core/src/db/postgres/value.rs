@@ -54,7 +54,7 @@ impl PostgresDriver {
                 .try_get::<Option<sqlx::types::BigDecimal>, _>(idx)
                 .ok()
                 .flatten()
-                .map(|v| v.to_string()),
+                .map(|v| v.to_plain_string()),
             "JSON" | "JSONB" => row
                 .try_get::<Option<sqlx::types::JsonValue>, _>(idx)
                 .ok()

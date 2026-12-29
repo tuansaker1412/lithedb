@@ -198,3 +198,16 @@ async fn postgres_manual_commit_test() {
     run(s, "BEGIN").await.expect("begin");
     assert_eq!(s.transaction(), TransactionState::Open);
 }
+
+#[tokio::test]
+#[ignore]
+async fn postgres_shows_plain_numerics_test() {
+    let driver = connect(&config()).await;
+    let mut session = driver.open_session("").await.expect("session");
+    let s = session.as_mut();
+    assert_eq!(
+        scalar(s, "SELECT 1e20::numeric").await,
+        "100000000000000000000"
+    );
+    assert_eq!(scalar(s, "SELECT 1e-12::numeric").await, "0.000000000001");
+}
