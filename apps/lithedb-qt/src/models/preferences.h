@@ -6,6 +6,7 @@
 /// What the user chose in the Preferences dialog.
 namespace lith_models::preferences {
 
+inline constexpr auto ThemeKey = "appearance/theme";
 inline constexpr auto PageSizeKey = "behavior/pageSize";
 inline constexpr auto ConfirmCloseTabsKey = "behavior/confirmCloseTabs";
 inline constexpr auto AutoConnectKey = "behavior/autoConnectStartup";

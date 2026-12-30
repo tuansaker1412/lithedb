@@ -1,5 +1,7 @@
 #include "theme.h"
 
+#include "models/preferences.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QLinearGradient>
@@ -240,7 +242,13 @@ void apply_theme_mode(ThemeMode mode)
 void initialize_application_theme(QApplication& app)
 {
     Q_UNUSED(app);
-    apply_theme_mode(current_theme_mode());
+    const auto saved = QSettings().value(lith_models::preferences::ThemeKey).toString();
+    apply_theme_mode(saved.isEmpty() ? current_theme_mode() : theme_mode_from_key(saved));
+}
+
+void save_theme_mode()
+{
+    QSettings().setValue(lith_models::preferences::ThemeKey, theme_mode_key(current_theme_mode()));
 }
 
 bool is_dark_mode()

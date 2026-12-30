@@ -545,6 +545,7 @@ void MainWindow::show_preferences_dialog()
     PreferencesDialog dialog(this);
     connect(&dialog, &PreferencesDialog::theme_mode_changed, this, [this](lith_theme::ThemeMode mode) {
         lith_theme::apply_theme_mode(mode);
+        lith_theme::save_theme_mode();
         status_label_->setText(
             mode == lith_theme::ThemeMode::FollowSystem
                 ? tr("The theme follows the system")

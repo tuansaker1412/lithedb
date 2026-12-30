@@ -26,6 +26,7 @@ The format is intentionally lightweight and release-oriented.
 ### Fixed
 
 - The preferences for rows per page, the question before closing a tab, and connecting at startup had no effect
+- The chosen theme was forgotten when the app closed
 
 ## [1.1.0] - 2026-12-30
 

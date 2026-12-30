@@ -19,8 +19,11 @@ enum class ThemeMode {
     ForceDark,
 };
 
+/// Applies the saved theme, or the current mode when none was saved.
 void initialize_application_theme(QApplication& app);
 ThemeMode current_theme_mode();
+/// Keeps the current theme for the next start.
+void save_theme_mode();
 void apply_theme_mode(ThemeMode mode);
 QPixmap app_logo_pixmap(const QSize& size);
 bool is_dark_mode();
