@@ -4,9 +4,9 @@ use sqlx::mysql::{MySqlConnection, MySqlDatabaseError};
 use sqlx::{ConnectOptions, Connection, Executor, Statement};
 
 use crate::db::session::{
-    check_autocommit_change, collect_rows, commits_implicitly, controls_transaction, first_keyword,
-    is_plain_read, stream_rows, transaction_after, QueryCanceller, QueryError, QuerySession,
-    RowSink, TransactionState,
+    check_autocommit_change, check_read_only, collect_rows, commits_implicitly,
+    controls_transaction, first_keyword, is_plain_read, stream_rows, transaction_after,
+    QueryCanceller, QueryError, QuerySession, RowSink, TransactionState,
 };
 
 const ER_UNSUPPORTED_PS: u16 = 1295;
@@ -15,6 +15,7 @@ pub(super) struct MySqlSession {
     conn: MySqlConnection,
     canceller: Arc<MySqlCanceller>,
     autocommit: bool,
+    read_only: bool,
     transaction: TransactionState,
 }
 
@@ -37,14 +38,23 @@ impl QueryCanceller for MySqlCanceller {
 }
 
 impl MySqlSession {
-    pub(super) async fn open(options: MySqlConnectOptions) -> Result<Self, String> {
+    pub(super) async fn open(
+        options: MySqlConnectOptions,
+        read_only: bool,
+    ) -> Result<Self, String> {
         let mut conn = options.connect().await.map_err(|e| e.to_string())?;
         let connection_id = sqlx::query_scalar::<_, u64>("SELECT CONNECTION_ID()")
             .fetch_one(&mut conn)
             .await
             .map_err(|e| e.to_string())?;
+        if read_only {
+            conn.execute(super::pool::READ_ONLY_SESSION)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Self {
             conn,
+            read_only,
             canceller: Arc::new(MySqlCanceller {
                 options,
                 connection_id,
@@ -58,6 +68,9 @@ impl MySqlSession {
 #[async_trait]
 impl QuerySession for MySqlSession {
     async fn run(&mut self, sql: &str, max_rows: u64) -> Result<QueryResult, QueryError> {
+        if self.read_only {
+            check_read_only(sql)?;
+        }
         if first_keyword(sql) == "use" {
             return Err(QueryError::Failed(
                 "USE is not supported here. Pick the database from the Database list.".to_string(),

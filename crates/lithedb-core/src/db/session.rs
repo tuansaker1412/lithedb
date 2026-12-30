@@ -295,6 +295,33 @@ pub(crate) fn check_autocommit_change(
     Ok(())
 }
 
+/// Refuses statements that would lift the read-only mode of a session. The server refuses the
+/// writes themselves. This prevents accidents; it is no replacement for database permissions.
+pub(crate) fn check_read_only(sql: &str) -> Result<(), QueryError> {
+    let words = words(sql);
+    let first = words.first().map(String::as_str).unwrap_or_default();
+    let has = |name: &str| words.iter().any(|word| word == name);
+    let switches = ["transaction_read_only", "tx_read_only", "query_only"]
+        .iter()
+        .any(|name| words.iter().any(|word| word.ends_with(name)));
+    let read_write = words
+        .windows(2)
+        .any(|pair| pair[0] == "read" && pair[1] == "write");
+    let lifts = match first {
+        "show" => false,
+        "set" | "begin" | "start" => switches || read_write || has("global") || has("persist"),
+        "reset" | "discard" => has("all"),
+        _ => switches,
+    };
+    if lifts {
+        return Err(QueryError::Failed(READ_ONLY.to_string()));
+    }
+    Ok(())
+}
+
+pub const READ_ONLY: &str =
+    "This connection is read-only. Turn that off in the connection settings to make changes.";
+
 /// MySQL statements that commit the open transaction on their own.
 pub(crate) fn commits_implicitly(sql: &str) -> bool {
     let words = words(sql);
@@ -451,5 +478,28 @@ mod tests {
     fn first_keyword_skips_comments_test() {
         assert_eq!(first_keyword("-- c\n  USE app"), "use");
         assert_eq!(first_keyword("/* use */ select 1"), "select");
+    }
+
+    #[test]
+    fn read_only_mode_cannot_be_lifted_test() {
+        for sql in [
+            "SET SESSION TRANSACTION READ WRITE",
+            "begin read write",
+            "SET default_transaction_read_only = off",
+            "SELECT set_config('transaction_read_only', 'off', false)",
+            "RESET ALL",
+            "PRAGMA query_only = 0",
+            "SET @@session.transaction_read_only = 0",
+        ] {
+            assert!(check_read_only(sql).is_err(), "{sql}");
+        }
+        for sql in [
+            "SELECT 'read write'",
+            "BEGIN",
+            "SHOW transaction_read_only",
+            "RESET ROLE",
+        ] {
+            assert!(check_read_only(sql).is_ok(), "{sql}");
+        }
     }
 }

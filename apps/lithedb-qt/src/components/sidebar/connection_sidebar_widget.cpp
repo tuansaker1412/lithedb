@@ -232,6 +232,13 @@ void ConnectionSidebarWidget::show_context_menu(const QPoint& pos)
     auto* targetItem = item;
     const auto kind = targetItem->data(RoleKind).toString();
 
+    const auto* connection = item;
+    while (connection->parent() && connection->data(RoleKind).toString() != "connection") {
+        connection = connection->parent();
+    }
+    const bool readOnly =
+        connection->data(RoleSettings).toJsonObject().value("options").toObject().value("read_only").toBool();
+
     QMenu menu(this);
     const auto add = [this, &menu, node = QPersistentModelIndex(index)](const QString& text, SchemaAction action) {
         connect(menu.addAction(text), &QAction::triggered, this, [this, node, action]() {
@@ -273,26 +280,29 @@ void ConnectionSidebarWidget::show_context_menu(const QPoint& pos)
             emit deleteConnectionRequested();
         });
         
-        menu.addSeparator();
-        
-        auto* newDbAction = menu.addAction(tr("New Database..."));
-        connect(newDbAction, &QAction::triggered, this, [this, connectionId]() {
-            emit createDatabaseRequested(connectionId);
-        });
+        if (!readOnly) {
+            menu.addSeparator();
+            auto* newDbAction = menu.addAction(tr("New Database..."));
+            connect(newDbAction, &QAction::triggered, this, [this, connectionId]() {
+                emit createDatabaseRequested(connectionId);
+            });
+        }
     } else if (kind == "database") {
         const auto connectionId = targetItem->data(RoleConnectionId).toString();
         const auto databaseName = targetItem->data(RoleDatabase).toString();
-        if (targetItem->data(RoleDriver).toString() != "PostgreSQL") {
+        if (!readOnly && targetItem->data(RoleDriver).toString() != "PostgreSQL") {
             add(tr("New Table..."), SchemaAction::NewTable);
         }
         add(tr("Refresh"), SchemaAction::Refresh);
-        menu.addSeparator();
-        auto* dropDbAction = menu.addAction(tr("Drop Database..."));
-        connect(dropDbAction, &QAction::triggered, this, [this, connectionId, databaseName]() {
-            emit dropDatabaseRequested(connectionId, databaseName);
-        });
+        if (!readOnly) {
+            menu.addSeparator();
+            auto* dropDbAction = menu.addAction(tr("Drop Database..."));
+            connect(dropDbAction, &QAction::triggered, this, [this, connectionId, databaseName]() {
+                emit dropDatabaseRequested(connectionId, databaseName);
+            });
+        }
     } else if (kind == "schema" || kind == "group") {
-        if (kind == "schema" || targetItem->data(RoleGroup).toString() == "tables") {
+        if (!readOnly && (kind == "schema" || targetItem->data(RoleGroup).toString() == "tables")) {
             add(tr("New Table..."), SchemaAction::NewTable);
         }
         add(tr("Refresh"), SchemaAction::Refresh);
@@ -302,10 +312,10 @@ void ConnectionSidebarWidget::show_context_menu(const QPoint& pos)
         add(tr("View DDL"), SchemaAction::ViewDdl);
         menu.addSeparator();
         add(tr("Export..."), SchemaAction::Export);
-        if (objectKind.endsWith("table")) {
+        if (!readOnly && objectKind.endsWith("table")) {
             add(tr("Import CSV..."), SchemaAction::Import);
         }
-        if (objectKind == "table") {
+        if (!readOnly && objectKind == "table") {
             menu.addSeparator();
             add(tr("Rename Table..."), SchemaAction::RenameTable);
             add(tr("Truncate Table..."), SchemaAction::TruncateTable);

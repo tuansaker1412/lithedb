@@ -39,9 +39,9 @@ impl DatabaseDriver for MySqlDriver {
     }
 
     async fn test_connection(&self, config: &ConnectionConfig) -> Result<(), String> {
-        let pool = MySqlPoolOptions::new()
+        let pool = Self::pool_options(config)
             .max_connections(1)
-            .connect_with(Self::connect_options(config))
+            .connect_with(Self::connect_options(config)?)
             .await
             .map_err(|e| e.to_string())?;
         sqlx::query("SELECT 1")
@@ -53,9 +53,9 @@ impl DatabaseDriver for MySqlDriver {
     }
 
     async fn connect(&self, config: &ConnectionConfig) -> Result<(), String> {
-        let pool = MySqlPoolOptions::new()
+        let pool = Self::pool_options(config)
             .max_connections(5)
-            .connect_with(Self::connect_options(config))
+            .connect_with(Self::connect_options(config)?)
             .await
             .map_err(|e| e.to_string())?;
         *self.pool.lock().await = Some(pool);
@@ -266,7 +266,9 @@ impl DatabaseDriver for MySqlDriver {
         if !database.is_empty() {
             config.database = database.to_string();
         }
-        let session = session::MySqlSession::open(Self::connect_options(&config)).await?;
+        let session =
+            session::MySqlSession::open(Self::connect_options(&config)?, config.options.read_only)
+                .await?;
         Ok(Box::new(session))
     }
 
@@ -277,9 +279,9 @@ impl DatabaseDriver for MySqlDriver {
         };
         let mut new_cfg = cfg;
         new_cfg.database = database.to_string();
-        let new_pool = MySqlPoolOptions::new()
+        let new_pool = Self::pool_options(&new_cfg)
             .max_connections(5)
-            .connect_with(Self::connect_options(&new_cfg))
+            .connect_with(Self::connect_options(&new_cfg)?)
             .await
             .map_err(|e| e.to_string())?;
         let old = {

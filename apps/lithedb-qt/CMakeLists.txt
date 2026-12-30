@@ -69,12 +69,12 @@ qt_add_executable(lithedb-qt
     src/components/table/table_page_widget.h
     src/components/table/table_structure_widget.cpp
     src/components/table/table_structure_widget.h
-    src/connection_dialog.cpp
-    src/connection_dialog.h
     src/dialogs/about_dialog.cpp
     src/dialogs/about_dialog.h
     src/dialogs/column_dialog.cpp
     src/dialogs/column_dialog.h
+    src/dialogs/connection_dialog.cpp
+    src/dialogs/connection_dialog.h
     src/dialogs/create_table_dialog.cpp
     src/dialogs/create_table_dialog.h
     src/dialogs/export_dialog.cpp
@@ -240,7 +240,7 @@ else()
     set(CPACK_DEBIAN_PACKAGE_MAINTAINER "LitheDB Contributors")
     set(CPACK_DEBIAN_PACKAGE_SECTION "database")
     set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "Cross-platform desktop database client for PostgreSQL, MySQL, and SQLite, with a Qt frontend, shared Rust core, table editing, and SQL query tools.")
-    set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "xdg-desktop-portal")
+    set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "xdg-desktop-portal, openssh-client")
     set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
     set(CPACK_RPM_PACKAGE_NAME "lithedb")
     set(CPACK_RPM_PACKAGE_LICENSE "MIT")

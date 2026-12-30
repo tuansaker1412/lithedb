@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::Future;
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::thread;
@@ -6,9 +7,12 @@ use std::time::{Duration, Instant};
 
 use lithedb_core::config::connection::{ConnectionConfig, ConnectionStore, DriverType};
 use lithedb_core::db::session::cancel_requested;
+use lithedb_core::ssh::{Tunnel, TunnelError};
 use lithedb_core::state::app_state::AppState;
 use lithedb_core::state::runtime::runtime;
 use tokio::sync::watch;
+
+use crate::tunnel;
 
 pub const CANCELLED: &str = "Connection cancelled";
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -30,11 +34,18 @@ type PoolKey = (String, String);
 
 struct PoolEntry {
     state: AppState,
+    tunnel: Option<Arc<Tunnel>>,
     last_used: Mutex<Instant>,
 }
 
 /// Keeps a pooled connection alive for the duration of one command.
 pub struct Lease(Arc<PoolEntry>);
+
+impl PoolEntry {
+    fn is_reachable(&self) -> bool {
+        self.tunnel.as_ref().is_none_or(|tunnel| tunnel.is_alive())
+    }
+}
 
 impl Deref for Lease {
     type Target = AppState;
@@ -57,6 +68,8 @@ struct PoolInner {
     entries: HashMap<PoolKey, Arc<PoolEntry>>,
     /// Bumped on disconnect so a connect that was already in flight is not kept.
     generations: HashMap<String, u64>,
+    /// One per connection. SQL tabs use it too, so it stays open until the user disconnects.
+    tunnels: HashMap<String, Arc<Tunnel>>,
 }
 
 /// Connected drivers, one per connection and database, so commands never switch the
@@ -106,6 +119,18 @@ impl ConnectionPool {
         database: &str,
         cancel: Option<watch::Receiver<bool>>,
     ) -> Result<Lease, String> {
+        self.connect(connection_id, database, cancel, None)
+            .map_err(|error| error.message)
+    }
+
+    /// Like `acquire`, and also accepts an SSH server whose key has the `trusted` fingerprint.
+    pub fn connect(
+        &self,
+        connection_id: &str,
+        database: &str,
+        cancel: Option<watch::Receiver<bool>>,
+        trusted: Option<&str>,
+    ) -> Result<Lease, TunnelError> {
         let store = ConnectionStore::new().map_err(|e| e.to_string())?;
         let connections = store.load().map_err(|e| e.to_string())?;
         let mut config = connections
@@ -117,9 +142,13 @@ impl ConnectionPool {
         let key = (connection_id.to_string(), database.clone());
 
         let generation = {
-            let inner = self.lock();
-            if let Some(entry) = inner.entries.get(&key) {
-                return Ok(Lease(entry.clone()));
+            let mut inner = self.lock();
+            if let Some(entry) = inner.entries.get(&key).cloned() {
+                if entry.is_reachable() {
+                    return Ok(Lease(entry));
+                }
+                inner.entries.remove(&key);
+                close_in_background(vec![entry]);
             }
             inner.generations.get(connection_id).copied()
         };
@@ -130,18 +159,48 @@ impl ConnectionPool {
         if !database.is_empty() {
             config.database = database;
         }
+        let known = {
+            let mut inner = self.lock();
+            let tunnel = inner.tunnels.get(connection_id).cloned();
+            tunnel.filter(|tunnel| {
+                let alive = tunnel.is_alive();
+                if !alive {
+                    inner.tunnels.remove(connection_id);
+                }
+                alive
+            })
+        };
+        let secret = match (&config.options.ssh, &known) {
+            (Some(_), None) => store.load_ssh_secret(connection_id),
+            _ => String::new(),
+        };
         let state = AppState::new(connections);
-        connect(&state, &config, &password, cancel)?;
+        let tunnel = cancellable(cancel, async {
+            let tunnel = match known {
+                Some(tunnel) => Some(tunnel),
+                None => tunnel::open(&config, &secret, trusted).await?.map(Arc::new),
+            };
+            let config = tunnel::through(tunnel.as_deref(), &config);
+            state.connect(&config, &password).await?;
+            Ok(tunnel)
+        })?;
 
         let entry = Arc::new(PoolEntry {
             state,
+            tunnel: tunnel.clone(),
             last_used: Mutex::new(Instant::now()),
         });
         let mut inner = self.lock();
         if inner.generations.get(connection_id).copied() != generation {
             drop(inner);
             close_in_background(vec![entry]);
-            return Err(CANCELLED.to_string());
+            return Err(CANCELLED.to_string().into());
+        }
+        if let Some(tunnel) = tunnel {
+            inner
+                .tunnels
+                .entry(connection_id.to_string())
+                .or_insert(tunnel);
         }
         if let Some(existing) = inner.entries.get(&key).cloned() {
             drop(inner);
@@ -153,12 +212,22 @@ impl ConnectionPool {
     }
 
     pub fn disconnect(&self, connection_id: &str) {
-        *self
-            .lock()
-            .generations
-            .entry(connection_id.to_string())
-            .or_default() += 1;
-        close_in_background(self.take(|(id, _), _| id == connection_id));
+        let tunnel = {
+            let mut inner = self.lock();
+            *inner
+                .generations
+                .entry(connection_id.to_string())
+                .or_default() += 1;
+            inner.tunnels.remove(connection_id)
+        };
+        let entries = self.take(|(id, _), _| id == connection_id);
+        if tunnel.is_none() && entries.is_empty() {
+            return;
+        }
+        thread::spawn(move || {
+            close_entries(entries);
+            drop(tunnel);
+        });
     }
 
     /// Closes the connections to one database and waits, so the database can be dropped.
@@ -168,6 +237,8 @@ impl ConnectionPool {
 
     pub fn disconnect_all(&self) {
         close_entries(self.take(|_, _| true));
+        let tunnels = std::mem::take(&mut self.lock().tunnels);
+        drop(tunnels);
     }
 }
 
@@ -179,20 +250,17 @@ fn pool_database(config: &ConnectionConfig, database: &str) -> String {
     }
 }
 
-fn connect(
-    state: &AppState,
-    config: &ConnectionConfig,
-    password: &str,
+fn cancellable<T>(
     cancel: Option<watch::Receiver<bool>>,
-) -> Result<(), String> {
+    connect: impl Future<Output = Result<T, TunnelError>>,
+) -> Result<T, TunnelError> {
     runtime().block_on(async {
-        let connect = state.connect(config, password);
         let Some(mut cancel) = cancel else {
             return connect.await;
         };
         tokio::select! {
             biased;
-            _ = cancel_requested(&mut cancel) => Err(CANCELLED.to_string()),
+            _ = cancel_requested(&mut cancel) => Err(CANCELLED.to_string().into()),
             result = connect => result,
         }
     })

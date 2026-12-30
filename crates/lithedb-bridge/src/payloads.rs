@@ -1,4 +1,4 @@
-use lithedb_core::config::connection::DriverType;
+use lithedb_core::config::connection::{ConnectionConfig, ConnectionOptions, DriverType};
 use lithedb_core::db::driver::{ColumnInfo, ForeignKeyInfo, IndexInfo};
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,23 @@ pub struct ConnectionSummary {
     pub username: String,
     pub database: String,
     pub ssl: bool,
+    pub options: ConnectionOptions,
+}
+
+impl From<ConnectionConfig> for ConnectionSummary {
+    fn from(config: ConnectionConfig) -> Self {
+        Self {
+            id: config.id,
+            name: config.name,
+            driver: format!("{:?}", config.driver),
+            host: config.host,
+            port: config.port,
+            username: config.username,
+            database: config.database,
+            ssl: config.ssl,
+            options: config.options,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -128,4 +145,9 @@ pub struct ConnectionInput {
     pub database: String,
     pub ssl: bool,
     pub save_password: Option<bool>,
+    #[serde(default)]
+    pub options: ConnectionOptions,
+    /// Empty keeps the stored one.
+    #[serde(default)]
+    pub ssh_secret: String,
 }

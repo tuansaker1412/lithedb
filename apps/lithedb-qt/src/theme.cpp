@@ -5,6 +5,7 @@
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QHash>
 #include <QPalette>
 #include <QStyleFactory>
 
@@ -345,6 +346,35 @@ bool is_dark_mode()
         return false;
     }
     return app->palette().color(QPalette::Window).lightness() < 128;
+}
+
+QStringList connection_colors()
+{
+    return {"red", "orange", "yellow", "green", "blue", "purple"};
+}
+
+QColor connection_color(const QString& color)
+{
+    static const QHash<QString, QColor> colors{
+        {"red", "#dc2626"}, {"orange", "#ea7a17"}, {"yellow", "#d9a406"},
+        {"green", "#2f9e44"}, {"blue", "#2f7fd6"}, {"purple", "#9b51c9"}};
+    return colors.value(color);
+}
+
+QIcon connection_mark(const QString& color)
+{
+    const auto fill = connection_color(color);
+    if (!fill.isValid()) {
+        return {};
+    }
+    QPixmap pixmap(14, 14);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(fill);
+    painter.drawRoundedRect(QRectF(2, 2, 10, 10), 3, 3);
+    return QIcon(pixmap);
 }
 
 ThemeWatcher::ThemeWatcher(QObject* parent)

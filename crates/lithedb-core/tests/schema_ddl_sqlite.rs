@@ -26,6 +26,7 @@ impl TempDb {
             password: String::new(),
             database: self.0.to_string_lossy().into_owned(),
             ssl: false,
+            options: Default::default(),
         }
     }
 }

@@ -444,10 +444,11 @@ void MainWindow::build_toolbar()
             open_connection_dialog(selected->data(RoleConnectionId).toString());
             return;
         }
-        if (connection_model_ && connection_model_->rowCount() > 0) {
-            sidebar_->tree_view()->setCurrentIndex(connection_model_->item(0)->index());
+        const auto connections = connection_items();
+        if (!connections.isEmpty()) {
+            sidebar_->tree_view()->setCurrentIndex(connections.first()->index());
             refresh_connection_buttons();
-            open_connection_dialog(connection_model_->item(0)->data(RoleConnectionId).toString());
+            open_connection_dialog(connections.first()->data(RoleConnectionId).toString());
             return;
         }
         open_connection_dialog();

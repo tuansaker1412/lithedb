@@ -357,3 +357,33 @@ fn table_rows_are_saved_counted_and_moved_test() {
     let history = bridge.expect("history")["data"].to_string();
     assert!(!history.contains("INSERT"), "{history}");
 }
+
+#[test]
+fn read_only_connection_refuses_every_change_test() {
+    let mut bridge = Bridge::start("read-only");
+    bridge.query("tab", "CREATE TABLE t (id INTEGER)");
+    let mut input = json!({"id": "a", "name": "a", "driver": "SQLite", "host": "", "port": 0,
+        "username": "", "database": bridge.dir.join("app.db"), "ssl": false,
+        "options": {"color": "red"}});
+    bridge.send("paint", "save-connection", json!([input.to_string()]));
+    assert_eq!(bridge.expect("paint")["data"]["reconnect"], false);
+    input["options"]["read_only"] = json!(true);
+    bridge.send("lock", "save-connection", json!([input.to_string()]));
+    assert_eq!(bridge.expect("lock")["data"]["reconnect"], true);
+
+    assert!(bridge.query("tab", "INSERT INTO t VALUES (1)")["error"].is_string());
+    let table = json!({"name": "t"});
+    let insert = json!([{"op": "insert", "values": []}]);
+    for (command, args) in [
+        ("save-rows", json!(["a", "main", table, "s", insert])),
+        ("run-ddl", json!(["a", "main", ["DROP TABLE t"], "s"])),
+        ("create-database", json!(["a", "x"])),
+    ] {
+        bridge.send(command, command, args);
+        let answer = bridge.expect(command);
+        let error = answer["error"].as_str().unwrap_or_default();
+        assert!(error.contains("read-only"), "{answer}");
+    }
+    let count = bridge.query("tab", "SELECT count(*) FROM t");
+    assert_eq!(count["data"]["rows"], json!([["0"]]));
+}

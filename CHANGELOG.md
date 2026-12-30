@@ -14,6 +14,10 @@ The format is intentionally lightweight and release-oriented.
 - Auto-commit switch with Commit and Roll Back for each SQL tab
 - SQL editor with line numbers, completion for keywords, tables, and columns, find and replace, and SQL formatting
 - Query history, opening and saving `.sql` files, and SQL tabs that reopen after a restart
+- SSH tunnels through the OpenSSH client of the system, with its configuration, agent, keys, and known hosts; an unknown server key is shown before it is trusted
+- SSL modes that verify the certificate authority and the host name, and client certificates
+- Read-only connections that refuse every change
+- Folders and colors for connections; tabs show the color of their connection
 - Filter a table by column values or a `WHERE` condition, and count all matching rows
 - Go from a foreign key value to the row it refers to
 - Edit, add, and delete any number of rows, then save them in one transaction; a cell can be set to NULL or to empty text
@@ -41,6 +45,10 @@ The format is intentionally lightweight and release-oriented.
 
 ### Fixed
 
+- New Database and Drop Database from the menu could run on another connected server than the one shown in the dialog
+- Closing the connection form while a test was still running could crash the app; a running test can now be stopped
+- Saving a connection failed without a system keyring even when it had no password, and saving again created a copy
+- Editing one connection emptied the tree of the other open connections
 - Sorting a number or date column in PostgreSQL and MySQL compared the values as text, such as 1, 10, 2
 - Changing or deleting a row of a table without a primary key also changed rows with the same values
 - Clearing a cell stored NULL, so empty text could not be saved

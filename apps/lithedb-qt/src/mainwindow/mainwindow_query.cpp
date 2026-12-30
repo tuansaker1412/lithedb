@@ -94,6 +94,7 @@ QueryEditorTabWidget* MainWindow::create_query_tab(const QString& title)
     connect(page->connection_combo(), &QComboBox::activated, this, [this, page](int) {
         page->set_preferred_target(page->connection_combo()->currentData().toString(), QString());
         refresh_query_database_dropdowns();
+        show_connection_colors();
         schedule_workspace_save();
     });
     connect(page->database_combo(), &QComboBox::activated, this, [this, page](int) {
@@ -281,6 +282,7 @@ void MainWindow::run_query(QWidget* page, RunMode mode)
                     data_tabs_->addTab(log, tr("Script"));
                 }
                 log->setProperty("connectionId", run->connection_id);
+                show_connection_colors();
                 log->start(static_cast<int>(run->statements.size()));
                 run->log = log;
                 data_tabs_->setCurrentWidget(log);
@@ -314,6 +316,7 @@ QueryResultWidget* MainWindow::query_result_page(const StatementRun& run, const 
     });
     install_resize_tracking(resultPage);
     data_tabs_->addTab(resultPage, query_result_title(sql));
+    show_connection_colors();
     return resultPage;
 }
 

@@ -1,8 +1,11 @@
 #include "mainwindow_shared.h"
 
+#include "../models/connection_tree_roles.h"
+#include "../theme.h"
 #include "../ui_helpers.h"
 
 #include <QIcon>
+#include <QJsonObject>
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
@@ -15,9 +18,9 @@
 namespace lith_mainwindow {
 namespace {
 
-QIcon connection_status_icon(bool connected)
+QIcon connection_status_icon(bool connected, const QColor& color)
 {
-    QPixmap pixmap(14, 14);
+    QPixmap pixmap(color.isValid() ? 20 : 14, 14);
     pixmap.fill(Qt::transparent);
 
     QPainter painter(&pixmap);
@@ -32,6 +35,12 @@ QIcon connection_status_icon(bool connected)
     if (!connected) {
         painter.setPen(QPen(QColor("#ffffff"), 1.4, Qt::SolidLine, Qt::RoundCap));
         painter.drawLine(QPointF(4.0, 10.0), QPointF(10.0, 4.0));
+    }
+
+    if (color.isValid()) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawRoundedRect(QRectF(15.5, 0.5, 4.0, 13.0), 1.5, 1.5);
     }
 
     return QIcon(pixmap);
@@ -132,12 +141,20 @@ QIcon object_item_icon()
     return lith_ui::themed_icon("text-x-script-symbolic", QStyle::SP_FileIcon);
 }
 
+QString connection_label(const QStandardItem* item)
+{
+    const auto settings = item->data(lith_models::RoleSettings).toJsonObject();
+    const auto name = settings.value("name").toString();
+    return settings.value("options").toObject().value("read_only").toBool() ? name + " (read-only)" : name;
+}
+
 void apply_connection_status_icon(QStandardItem* item, bool connected)
 {
     if (!item) {
         return;
     }
-    item->setIcon(connection_status_icon(connected));
+    const auto options = item->data(lith_models::RoleSettings).toJsonObject().value("options").toObject();
+    item->setIcon(connection_status_icon(connected, lith_theme::connection_color(options.value("color").toString())));
     item->setToolTip(connected ? "Connected" : "Disconnected");
 }
 

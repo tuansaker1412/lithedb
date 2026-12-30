@@ -22,7 +22,7 @@ TablePageWidget::TablePageWidget(const lith_models::TableTarget& target, QWidget
     detailLayout->setSpacing(8);
     QStringList path{target.database, target.schema, target.table};
     path.removeAll(QString());
-    detail_label_ = new QLabel(path.join('.'), detailRow);
+    detail_label_ = new QLabel(target.read_only ? tr("%1 (read-only)").arg(path.join('.')) : path.join('.'), detailRow);
     detail_label_->setTextFormat(Qt::PlainText);
     detail_label_->setObjectName("dimCaption");
     detailLayout->addWidget(detail_label_);
@@ -32,7 +32,8 @@ TablePageWidget::TablePageWidget(const lith_models::TableTarget& target, QWidget
     innerTabs->setDocumentMode(true);
     data_widget_ = new TableDataWidget(innerTabs);
     structure_widget_ = new TableStructureWidget(innerTabs);
-    structure_widget_->set_editable(!target.is_view);
+    structure_widget_->set_editable(!target.is_view && !target.read_only);
+    data_widget_->set_read_only(target.read_only);
     innerTabs->addTab(data_widget_, "Data");
     innerTabs->addTab(structure_widget_, "Structure");
 

@@ -37,6 +37,7 @@ async fn postgres_value_decode_not_null_test() {
         password,
         database,
         ssl: false,
+        options: Default::default(),
     };
 
     let driver = PostgresDriver::new();

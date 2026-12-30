@@ -101,6 +101,7 @@ TableDataWidget::TableDataWidget(QWidget* parent)
     auto* exportButton = new QPushButton(tr("Export..."), this);
     exportButton->setToolTip(tr("Save all rows of the table to a file"));
     auto* importButton = new QPushButton(tr("Import CSV..."), this);
+    edit_actions_.append(importButton);
     importButton->setToolTip(tr("Add the rows of a CSV file to the table"));
     discard_button_ = new QPushButton(tr("Discard"), this);
     save_button_ = new QPushButton(tr("Save"), this);
@@ -392,7 +393,7 @@ void TableDataWidget::set_structure(const QStandardItemModel* structure, const Q
                 continue;
             }
             const auto type = info.value("data_type").toString();
-            const bool generated = info.value("generated").toBool();
+            const bool generated = read_only_ || info.value("generated").toBool();
             const bool key = info.value("is_primary_key").toBool() || info.value("auto_increment").toBool();
             column.editable_when_added = !generated;
             column.editable = !generated && !key && !lith_table::is_binary_type(type);
@@ -403,6 +404,14 @@ void TableDataWidget::set_structure(const QStandardItemModel* structure, const Q
         traits.append(column);
     }
     model_->setColumnTraits(traits);
+}
+
+void TableDataWidget::set_read_only(bool readOnly)
+{
+    read_only_ = readOnly;
+    for (auto* action : edit_actions_) {
+        action->setVisible(!readOnly);
+    }
 }
 
 bool TableDataWidget::has_changes() const
@@ -425,7 +434,7 @@ QList<int> TableDataWidget::selected_rows() const
 
 void TableDataWidget::add_row(int copyFrom)
 {
-    if (model_->columnCount() == 0 || saving_) {
+    if (model_->columnCount() == 0 || saving_ || read_only_) {
         return;
     }
     prepare_for_model_reset();
@@ -444,7 +453,7 @@ void TableDataWidget::add_row(int copyFrom)
 
 void TableDataWidget::delete_selected_rows()
 {
-    if (!saving_) {
+    if (!saving_ && !read_only_) {
         prepare_for_model_reset();
         model_->deleteRows(selected_rows());
     }
@@ -519,7 +528,7 @@ void TableDataWidget::show_context_menu(const QPoint& pos)
     menu.addAction(tr("Copy Row as JSON"), this, &TableDataWidget::copyRowJsonRequested);
     menu.addAction(tr("Copy Row as CSV"), this, &TableDataWidget::copyRowCsvRequested);
     menu.addSeparator();
-    if (!saving_) {
+    if (!saving_ && !read_only_) {
         if (model_->flags(index) & Qt::ItemIsEditable) {
             menu.addAction(tr("Set NULL\tCtrl+Backspace"), this, [this]() { set_selected_cells({}, true); });
             menu.addAction(tr("Set Empty Text"), this, [this]() { set_selected_cells({}, false); });

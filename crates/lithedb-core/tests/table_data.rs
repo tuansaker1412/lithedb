@@ -53,6 +53,7 @@ async fn fixture(engine: DriverType, name: &str, sql: &[&str]) -> Fixture {
                 password: String::new(),
                 database: database.to_string_lossy().into_owned(),
                 ssl: false,
+                options: Default::default(),
             }
         }
     };

@@ -22,6 +22,8 @@ QIcon database_item_icon();
 QIcon table_item_icon();
 QIcon group_item_icon();
 QIcon object_item_icon();
+/// The name of a connection for the tree.
+QString connection_label(const QStandardItem* item);
 void apply_connection_status_icon(QStandardItem* item, bool connected);
 void apply_connection_loading_icon(QStandardItem* item);
 QIcon rotated_connection_loading_icon(int angleDegrees);

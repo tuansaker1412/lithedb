@@ -48,6 +48,8 @@ public:
 
     /// Tells the grid which columns can be edited and how.
     void set_structure(const QStandardItemModel* structure, const QJsonArray& foreignKeys);
+    /// Hides everything that changes rows.
+    void set_read_only(bool readOnly);
     bool has_changes() const;
     QList<int> selected_rows() const;
     void set_saving(bool saving);
@@ -117,4 +119,5 @@ private:
     QJsonArray foreign_keys_;
     bool counting_ = false;
     bool saving_ = false;
+    bool read_only_ = false;
 };

@@ -1,7 +1,6 @@
 #include "mainwindow.h"
 
 #include "bridge_client.h"
-#include "bridge_utils.h"
 #include "mainwindow/mainwindow_shared.h"
 
 #include <QCloseEvent>
@@ -101,9 +100,4 @@ void MainWindow::closeEvent(QCloseEvent* event)
     settings.setValue("window/mainSplitter", main_splitter_->saveState());
     settings.setValue("window/queryResultSplitter", query_result_splitter_->saveState());
     QMainWindow::closeEvent(event);
-}
-
-QString MainWindow::bridge_binary_path() const
-{
-    return lith_bridge::resolve_bridge_binary_path();
 }

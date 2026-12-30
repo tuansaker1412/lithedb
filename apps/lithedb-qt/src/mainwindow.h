@@ -101,11 +101,19 @@ private:
     void refresh_connection_buttons();
     void connect_selected_connection();
     void disconnect_active_connection();
+    void close_connection(const QString& connectionId);
+    void show_connections(const QJsonArray& connections);
     void open_connection_dialog(const QString& connectionId = QString());
     void delete_selected_connection();
     void create_database_dialog(const QString& connectionId = QString());
     void drop_database_dialog(const QString& connectionId = QString(), const QString& databaseName = QString());
+    /// Every connection of the tree, inside and outside of folders.
+    QList<QStandardItem*> connection_items() const;
     QStandardItem* connection_item(const QString& connectionId) const;
+    /// The connection a command applies to: the given one, or the selected one. It has to be connected.
+    QStandardItem* target_connection(const QString& connectionId);
+    void send_connect(const QString& connectionId, const QString& trustedFingerprint = QString());
+    void show_connection_colors();
     void load_schema_for_connection(const QString& connectionId);
     void load_branch(QStandardItem* item);
     void set_branch_children(QStandardItem* branch, const QList<QStandardItem*>& children);
@@ -169,16 +177,14 @@ private:
     void copy_selected_row_json();
     void copy_selected_row_csv();
     void open_cell_value_dialog(QTableView* grid, QAbstractItemModel* model, const QModelIndex& index, bool allow_row_edit);
-    QString bridge_binary_path() const;
     bool is_connected(const QString& connectionId) const;
 
     struct LoadingConnection {
-        QStandardItem* item = nullptr;
         int rotationAngle = 0;
         int dotTick = 0;
         QString baseName;
     };
-    void start_connection_loading_animation(const QString& connectionId, QStandardItem* item);
+    void start_connection_loading_animation(const QString& connectionId);
     void stop_connection_loading_animation(const QString& connectionId);
 
     QToolBar* toolbar_ = nullptr;

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use lithedb_core::config::connection::{ConnectionConfig, ConnectionStore, DriverType};
+use lithedb_core::config::connection::{ConnectionStore, DriverType};
 use lithedb_core::config::history::{HistoryEntry, QueryHistory};
 use lithedb_core::config::workspace;
 use lithedb_core::db::catalog::{DbObject, ObjectGroup, TableRef};
@@ -14,13 +14,14 @@ use lithedb_core::db::ddl::SchemaChange;
 use lithedb_core::db::driver::DatabaseDriver;
 use lithedb_core::db::rows::{save_rows, RowChange, SaveError, Select, TableQuery};
 use lithedb_core::db::session::{
-    controls_transaction, run_cancellable, run_changes, QueryError, TransactionState,
+    cancel_requested, controls_transaction, run_cancellable, run_changes, QueryError,
+    TransactionState, READ_ONLY,
 };
 use lithedb_core::db::sql_text::{self, SqlStatement};
 use lithedb_core::db::transfer::{
     export_table, import_csv, preview_csv, ExportOptions, ImportOptions, Progress,
 };
-use lithedb_core::state::app_state::AppState;
+use lithedb_core::ssh::{HostKey, TunnelError};
 use lithedb_core::state::runtime::runtime;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -30,9 +31,9 @@ use tokio::sync::watch;
 use crate::payloads::{
     CompletionTable, ConnectionInput, ConnectionSummary, QueryResultPayload, StructurePayload,
 };
-use crate::pool::ConnectionPool;
+use crate::pool::{ConnectionPool, CANCELLED};
 use crate::sessions::{PendingQuery, SessionRegistry};
-use crate::support::{connection_config_from_input, resolve_password};
+use crate::support::{connection_config_from_input, test_input};
 
 #[derive(Deserialize)]
 pub struct DaemonRequest {
@@ -59,6 +60,9 @@ struct DaemonResponse {
     /// Position of the change that made `save-rows` fail.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed_change: Option<usize>,
+    /// The key of an SSH server the user has to accept first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_key: Option<HostKey>,
 }
 
 impl DaemonResponse {
@@ -68,6 +72,7 @@ impl DaemonResponse {
             Err(error) => Self {
                 cancelled: error.cancelled,
                 failed_change: error.failed_change,
+                host_key: error.host_key,
                 ..Self::error(id, error.message)
             },
         }
@@ -81,6 +86,7 @@ impl DaemonResponse {
             cancelled: false,
             transaction: None,
             failed_change: None,
+            host_key: None,
         }
     }
     fn error(id: String, error: String) -> Self {
@@ -92,6 +98,7 @@ impl DaemonResponse {
             cancelled: false,
             transaction: None,
             failed_change: None,
+            host_key: None,
         }
     }
 }
@@ -134,6 +141,16 @@ struct CommandError {
     message: String,
     cancelled: bool,
     failed_change: Option<usize>,
+    host_key: Option<HostKey>,
+}
+
+impl From<TunnelError> for CommandError {
+    fn from(error: TunnelError) -> Self {
+        Self {
+            host_key: error.host_key,
+            ..Self::from(error.message)
+        }
+    }
 }
 
 impl From<String> for CommandError {
@@ -142,6 +159,7 @@ impl From<String> for CommandError {
             message,
             cancelled: false,
             failed_change: None,
+            host_key: None,
         }
     }
 }
@@ -152,6 +170,7 @@ impl From<QueryError> for CommandError {
             cancelled: matches!(error, QueryError::Cancelled(_)),
             message: error.into_message(),
             failed_change: None,
+            host_key: None,
         }
     }
 }
@@ -225,28 +244,35 @@ fn query_result_payload(result: lithedb_core::db::driver::QueryResult) -> Value 
 fn handle_list_connections() -> Result<Value, String> {
     let store = ConnectionStore::new().map_err(|e| e.to_string())?;
     let connections = store.load().map_err(|e| e.to_string())?;
-    let summaries: Vec<ConnectionSummary> = connections
-        .into_iter()
-        .map(|c| ConnectionSummary {
-            id: c.id,
-            name: c.name,
-            driver: format!("{:?}", c.driver),
-            host: c.host,
-            port: c.port,
-            username: c.username,
-            database: c.database,
-            ssl: c.ssl,
-        })
-        .collect();
+    let summaries: Vec<ConnectionSummary> = connections.into_iter().map(Into::into).collect();
     to_value(&summaries)
 }
 
-fn handle_test_connection(payload_str: &str) -> Result<Value, String> {
-    let input: ConnectionInput = serde_json::from_str(payload_str).map_err(|e| e.to_string())?;
-    let config = connection_config_from_input(&input);
-    let password = resolve_password(&input)?;
-    runtime().block_on(async { AppState::test_connection(config, password).await })?;
-    Ok(Value::Bool(true))
+/// Args: [settings, cancel_id, trusted_fingerprint]. `cancel-connect` stops it by its id.
+fn handle_test_connection(daemon: &Daemon, args: &[Value]) -> Result<Value, CommandError> {
+    let input: ConnectionInput =
+        serde_json::from_str(arg_str(args, 0)?).map_err(|e| e.to_string())?;
+    let cancel_id = args.get(1).and_then(Value::as_str).unwrap_or_default();
+    let trusted = args.get(2).and_then(Value::as_str).map(str::to_string);
+    let mut signal = daemon.connects.begin(cancel_id);
+    let test = thread::spawn(move || test_input(&input, trusted.as_deref()));
+    let cancelled = runtime().block_on(async {
+        while !test.is_finished() {
+            tokio::select! {
+                _ = cancel_requested(&mut signal) => return true,
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        }
+        false
+    });
+    daemon.connects.end(cancel_id);
+    if cancelled {
+        return Err(CANCELLED.to_string().into());
+    }
+    match test.join() {
+        Ok(result) => Ok(result.map(|()| Value::Bool(true))?),
+        Err(_) => Err("The connection test failed".to_string().into()),
+    }
 }
 
 fn handle_save_connection(daemon: &Daemon, payload_str: &str) -> Result<Value, String> {
@@ -254,45 +280,37 @@ fn handle_save_connection(daemon: &Daemon, payload_str: &str) -> Result<Value, S
     let store = ConnectionStore::new().map_err(|e| e.to_string())?;
     let mut connections = store.load().map_err(|e| e.to_string())?;
     let config = connection_config_from_input(&input);
-    let mut reconnect = input.password.as_deref().is_some_and(|p| !p.is_empty());
+    let mut reconnect =
+        input.password.as_deref().is_some_and(|p| !p.is_empty()) || !input.ssh_secret.is_empty();
     if let Some(index) = connections
         .iter()
         .position(|existing| existing.id == config.id)
     {
-        let renamed = ConnectionConfig {
-            name: config.name.clone(),
-            ..connections[index].clone()
-        };
-        reconnect |= renamed != config;
+        reconnect |= !config.connects_like(&connections[index]);
         connections[index] = config.clone();
     } else {
         connections.push(config.clone());
     }
-    store.save(&connections).map_err(|e| e.to_string())?;
+    // Without a keyring this fails, and then nothing is saved that would be saved twice later.
     if input.save_password.unwrap_or(false) {
         store
             .save_password(&config.id, input.password.as_deref().unwrap_or_default())
             .map_err(|e| e.to_string())?;
     }
+    if !input.ssh_secret.is_empty() {
+        store
+            .save_ssh_secret(&config.id, &input.ssh_secret)
+            .map_err(|e| e.to_string())?;
+    }
+    store.save(&connections).map_err(|e| e.to_string())?;
     if reconnect {
         daemon.sessions.close_connection(&config.id);
         daemon.pool.disconnect(&config.id);
     }
-    let summary = ConnectionSummary {
-        id: config.id,
-        name: config.name,
-        driver: match config.driver {
-            DriverType::PostgreSQL => "PostgreSQL".to_string(),
-            DriverType::MySQL => "MySQL".to_string(),
-            DriverType::SQLite => "SQLite".to_string(),
-        },
-        host: config.host,
-        port: config.port,
-        username: config.username,
-        database: config.database,
-        ssl: config.ssl,
-    };
-    to_value(&summary)
+    // The window keeps its tabs when only the name, color or folder changed.
+    let mut summary = to_value(&ConnectionSummary::from(config))?;
+    summary["reconnect"] = Value::Bool(reconnect);
+    Ok(summary)
 }
 
 fn handle_delete_connection(daemon: &Daemon, connection_id: &str) -> Result<Value, String> {
@@ -312,11 +330,16 @@ fn handle_delete_connection(daemon: &Daemon, connection_id: &str) -> Result<Valu
     Ok(Value::Bool(true))
 }
 
-fn handle_connect(daemon: &Daemon, connection_id: &str) -> Result<Value, String> {
+/// Args: [connection_id, trusted_fingerprint]
+fn handle_connect(daemon: &Daemon, args: &[Value]) -> Result<Value, CommandError> {
+    let connection_id = arg_str(args, 0)?;
+    let trusted = args.get(1).and_then(Value::as_str);
     let signal = daemon.connects.begin(connection_id);
-    let result = daemon.pool.acquire(connection_id, "", Some(signal));
+    let result = daemon
+        .pool
+        .connect(connection_id, "", Some(signal), trusted);
     daemon.connects.end(connection_id);
-    result.map(|_| Value::Bool(true))
+    Ok(result.map(|_| Value::Bool(true))?)
 }
 
 fn handle_disconnect(daemon: &Daemon, connection_id: &str) -> Value {
@@ -389,9 +412,23 @@ fn handle_table_structure(pool: &ConnectionPool, args: &[Value]) -> Result<Value
     to_value(&StructurePayload::new(columns, fks, idxs))
 }
 
+/// The server refuses writes as well. Checking first gives the same clear message everywhere.
+fn refuse_read_only(connection_id: &str) -> Result<(), String> {
+    let store = ConnectionStore::new().map_err(|e| e.to_string())?;
+    let connections = store.load().map_err(|e| e.to_string())?;
+    let read_only = connections
+        .iter()
+        .any(|c| c.id == connection_id && c.options.read_only);
+    if read_only {
+        return Err(READ_ONLY.to_string());
+    }
+    Ok(())
+}
+
 fn handle_create_database(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let db_name = arg_str(args, 1)?;
+    refuse_read_only(cid)?;
     let state = pool.acquire(cid, "", None)?;
     runtime().block_on(async { state.create_database(db_name).await })?;
     Ok(Value::Bool(true))
@@ -400,6 +437,7 @@ fn handle_create_database(pool: &ConnectionPool, args: &[Value]) -> Result<Value
 fn handle_drop_database(daemon: &Daemon, args: &[Value]) -> Result<Value, String> {
     let cid = arg_str(args, 0)?;
     let db_name = arg_str(args, 1)?;
+    refuse_read_only(cid)?;
     let state = daemon.pool.acquire(cid, "", None)?;
     daemon.sessions.close_idle_on_database(cid, db_name);
     daemon.pool.disconnect_database(cid, db_name);
@@ -452,6 +490,15 @@ fn handle_list_completions(pool: &ConnectionPool, args: &[Value]) -> Result<Valu
     to_value(&tables)
 }
 
+/// Commands that report more than a message when they fail.
+fn dispatch(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, CommandError> {
+    match req.command.as_str() {
+        "test-connection" => handle_test_connection(daemon, &req.args),
+        "connect-connection" => handle_connect(daemon, &req.args),
+        _ => Ok(run_command(daemon, req)?),
+    }
+}
+
 fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
     let pool = &daemon.pool;
     pool.evict_idle();
@@ -459,10 +506,9 @@ fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
     let a = &req.args;
     match req.command.as_str() {
         "list-connections" => handle_list_connections(),
-        "test-connection" => handle_test_connection(arg_str(a, 0)?),
         "save-connection" => handle_save_connection(daemon, arg_str(a, 0)?),
         "delete-connection" => handle_delete_connection(daemon, arg_str(a, 0)?),
-        "connect-connection" => handle_connect(daemon, arg_str(a, 0)?),
+        "list-ssh-hosts" => to_value(&lithedb_core::ssh::configured_hosts()),
         "cancel-connect" | "disconnect-connection" => Ok(handle_disconnect(daemon, arg_str(a, 0)?)),
         "cancel-query" => Ok(Value::Bool(daemon.sessions.cancel(arg_str(a, 0)?))),
         "close-session" => {
@@ -571,6 +617,12 @@ fn begin_query(daemon: &Daemon, command: &str, args: &[Value]) -> Result<QueryRe
             Work::Statement { autocommit }
         }
     };
+    if !matches!(
+        work,
+        Work::Statement { .. } | Work::CountRows(..) | Work::Export(..)
+    ) {
+        refuse_read_only(connection_id)?;
+    }
     let session_id = arg_str(args, 3)?;
     let query = daemon.sessions.begin(session_id, connection_id, database)?;
     Ok(QueryRequest {
@@ -759,7 +811,7 @@ pub fn run_daemon() -> Result<(), String> {
             if let Some(query) = query {
                 run_query(&daemon_w, &stdout_w, request.id, query);
             } else {
-                let result = run_command(&daemon_w, &request).map_err(CommandError::from);
+                let result = dispatch(&daemon_w, &request);
                 write_response(&stdout_w, &DaemonResponse::from_result(request.id, result));
             }
             active_w.fetch_sub(1, Ordering::SeqCst);

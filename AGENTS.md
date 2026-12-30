@@ -46,6 +46,8 @@ scripts/                      # build-run-qt.sh for Qt; the other scripts are le
 - **Rows:** `rows.rs` builds every `SELECT`, `INSERT`, `UPDATE`, and `DELETE` for table data. `save-rows` is one transaction, and each update or delete must match exactly one row. Write values through `literal.rs`, never by hand.
 - **Jobs:** `count-rows`, `save-rows`, `export-table`, `import-csv`, and `run-ddl` run on a connection of their own and stop with `cancel-query`. They may send `{"id", "progress"}` lines before the response.
 - **Import and export:** `transfer/` streams rows between the database and the file inside the bridge. Do not send whole tables over IPC.
+- **Tunnels:** `ssh.rs` runs the system `ssh` below a guard process, so it ends with the bridge. The bridge binary is also the guard and the askpass program, and `main.rs` checks for that first. `pool.rs` keeps one tunnel per connection until the user disconnects.
+- **Read-only:** The server session refuses writes, `check_read_only` stops SQL that would lift that, and `refuse_read_only` guards the commands that change data. A new command that writes needs that guard.
 - **Values:** PostgreSQL and MySQL results use the text protocol, so the server formats every type. Do not decode result values by type.
 - **SQL text:** `sql_text.rs` splits and formats SQL per engine. The editor asks the bridge (`split-sql`, `format-sql`) instead of parsing statements in C++.
 - **Statements run once:** Never retry user SQL automatically, and never ignore a failed database switch.
@@ -94,6 +96,7 @@ CI runs the format check, the bridge check, these tests, and Qt builds on Linux,
 | --- | --- |
 | `LITHEDB_BRIDGE_BIN` | Path to the bridge binary |
 | `LITHEDB_POOL_IDLE_SECS` | Idle session timeout; `0` disables eviction |
+| `LITHEDB_SSH_BIN` | Program to run instead of `ssh` |
 | `LITHEDB_MAX_QUERY_ROWS` | Query row limit; overrides `settings.json` (default 1000) |
 
 ## Coding Style & Naming Conventions
@@ -130,7 +133,7 @@ TEST_PG_HOST=localhost TEST_PG_PORT=5432 TEST_PG_USER=user TEST_PG_PASS=pass TES
   --test schema_ddl_postgres --test table_data -- --ignored
 ```
 
-`table_data` covers both servers, so it needs both sets of variables.
+`table_data` covers both servers, so it needs both sets of variables. `connection_options` and the `ssh_tunnel` test of the bridge also need certificates and an SSH server: `lithedb-docs/tools/test-servers/up.sh <dir>` starts everything and writes `<dir>/env.sh`.
 
 ## Commit & Pull Request Guidelines
 

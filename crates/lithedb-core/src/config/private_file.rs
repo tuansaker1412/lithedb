@@ -2,7 +2,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
 
-/// Files with the user's SQL must not be readable by other accounts.
+/// Files with the user's SQL and connections must not be readable by other accounts.
 fn options() -> OpenOptions {
     #[allow(unused_mut)]
     let mut options = OpenOptions::new();

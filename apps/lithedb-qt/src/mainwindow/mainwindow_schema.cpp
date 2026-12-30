@@ -81,12 +81,21 @@ QString node_path(const QStandardItem* item)
             : kind == "group"                  ? item->data(RoleGroup).toString()
                                                : item->text();
         path.prepend(kind + ':' + name);
+        // A connection stays the same when it moves to another folder.
+        if (kind == "connection") {
+            break;
+        }
     }
     return path.join('\n');
 }
 
 TableTarget target_of(const QStandardItem* item)
 {
+    const auto* connection = item;
+    while (connection->parent() && connection->data(RoleKind).toString() != "connection") {
+        connection = connection->parent();
+    }
+    const auto options = connection->data(RoleSettings).toJsonObject().value("options").toObject();
     const auto object = item->data(RoleObject).toJsonObject();
     return {
         item->data(RoleConnectionId).toString(),
@@ -95,6 +104,7 @@ TableTarget target_of(const QStandardItem* item)
         item->data(RoleSchema).toString(),
         object.value("name").toString(),
         object.value("kind").toString().endsWith("view"),
+        options.value("read_only").toBool(),
     };
 }
 
@@ -109,10 +119,25 @@ QStringList names(const QJsonObject& response)
 
 } // namespace
 
-QStandardItem* MainWindow::connection_item(const QString& connectionId) const
+QList<QStandardItem*> MainWindow::connection_items() const
 {
+    QList<QStandardItem*> connections;
     for (int row = 0; row < connection_model_->rowCount(); ++row) {
         auto* item = connection_model_->item(row);
+        if (item->data(RoleKind).toString() == "connection") {
+            connections.append(item);
+            continue;
+        }
+        for (int child = 0; child < item->rowCount(); ++child) {
+            connections.append(item->child(child));
+        }
+    }
+    return connections;
+}
+
+QStandardItem* MainWindow::connection_item(const QString& connectionId) const
+{
+    for (auto* item : connection_items()) {
         if (item->data(RoleConnectionId).toString() == connectionId) {
             return item;
         }
@@ -130,7 +155,7 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
     remember_open_branches(connectionItem);
     connectionItem->removeRows(0, connectionItem->rowCount());
     invalidate_completions(connectionId);
-    start_connection_loading_animation(connectionId, connectionItem);
+    start_connection_loading_animation(connectionId);
     refresh_connection_buttons();
     status_label_->setText(QString("Loading schema for %1... (Cancel to abort)").arg(connectionItem->data(RoleBaseName).toString()));
 
@@ -147,7 +172,7 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
             }
             if (response.contains("error")) {
                 connected_connection_ids_.remove(connectionId);
-                connectionItem->setText(connectionItem->data(RoleBaseName).toString());
+                connectionItem->setText(lith_mainwindow::connection_label(connectionItem));
                 lith_mainwindow::apply_connection_status_icon(connectionItem, false);
                 const auto err = response.value("error").toString();
                 if (err.contains("cancelled", Qt::CaseInsensitive) || err.contains("exited", Qt::CaseInsensitive)) {
@@ -161,7 +186,7 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
                 return;
             }
             const auto name = connectionItem->data(RoleBaseName).toString();
-            connectionItem->setText(name);
+            connectionItem->setText(lith_mainwindow::connection_label(connectionItem));
             lith_mainwindow::apply_connection_status_icon(connectionItem, true);
             QList<QStandardItem*> databases;
             for (const auto& value : response.value("data").toArray()) {

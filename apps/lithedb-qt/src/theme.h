@@ -1,8 +1,11 @@
 #pragma once
 
+#include <QColor>
 #include <QEvent>
+#include <QIcon>
 #include <QObject>
 #include <QPixmap>
+#include <QStringList>
 
 class QApplication;
 class QString;
@@ -21,6 +24,11 @@ ThemeMode current_theme_mode();
 void apply_theme_mode(ThemeMode mode);
 QPixmap app_logo_pixmap(const QSize& size);
 bool is_dark_mode();
+/// Names of the colors a connection can have.
+QStringList connection_colors();
+/// A small square in the color of a connection; empty for a name that is not known.
+QIcon connection_mark(const QString& color);
+QColor connection_color(const QString& color);
 
 class ThemeWatcher : public QObject {
     Q_OBJECT

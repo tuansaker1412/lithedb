@@ -142,6 +142,7 @@ TablePageWidget* MainWindow::ensure_table_tab(const TableTarget& target)
     connect(tablePage->structure_widget(), &TableStructureWidget::reloadRequested, this, [this]() { reload_current_table(); });
     connect_structure_actions(tablePage);
     const auto tabIndex = data_tabs_->addTab(tablePage, target.display_name());
+    show_connection_colors();
     data_tabs_->setCurrentIndex(tabIndex);
     return tablePage;
 }

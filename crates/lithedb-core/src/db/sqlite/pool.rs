@@ -9,7 +9,10 @@ impl SqliteDriver {
             return Err("sqlite database path is empty".to_string());
         }
         SqliteConnectOptions::from_str(&format!("sqlite://{}", path))
-            .map(|o| o.create_if_missing(false))
+            .map(|o| {
+                o.create_if_missing(false)
+                    .read_only(config.options.read_only)
+            })
             .map_err(|e| e.to_string())
     }
 

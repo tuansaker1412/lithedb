@@ -5,6 +5,7 @@ mod payloads;
 mod pool;
 mod sessions;
 mod support;
+mod tunnel;
 
 use std::env;
 use std::process::ExitCode;
@@ -13,6 +14,9 @@ use cli::{parse_command, Command};
 use support::print_json;
 
 fn main() -> ExitCode {
+    if let Some(code) = lithedb_core::ssh::run_helper() {
+        return code;
+    }
     let args: Vec<String> = env::args().collect();
 
     if args.iter().any(|a| a == "--daemon") {

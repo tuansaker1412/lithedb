@@ -24,6 +24,7 @@ pub fn server_config(driver: DriverType, prefix: &str, default_port: u16) -> Con
         password: var("PASS").unwrap_or_default(),
         database: var("DB").unwrap_or_else(|_| panic!("{prefix}_DB must be set")),
         ssl: false,
+        options: Default::default(),
     }
 }
 

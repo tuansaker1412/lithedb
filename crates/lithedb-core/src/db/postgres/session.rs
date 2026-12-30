@@ -4,8 +4,8 @@ use sqlx::postgres::PgConnection;
 use sqlx::{ConnectOptions, Connection, Executor, Statement};
 
 use crate::db::session::{
-    check_autocommit_change, collect_rows, controls_transaction, is_plain_read, stream_rows,
-    QueryCanceller, QueryError, QuerySession, RowSink, TransactionState,
+    check_autocommit_change, check_read_only, collect_rows, controls_transaction, is_plain_read,
+    stream_rows, QueryCanceller, QueryError, QuerySession, RowSink, TransactionState,
 };
 
 const SAVEPOINT: &str = "lithedb_read";
@@ -14,6 +14,7 @@ pub(super) struct PgSession {
     conn: PgConnection,
     canceller: Arc<PgCanceller>,
     autocommit: bool,
+    read_only: bool,
     transaction: TransactionState,
 }
 
@@ -37,14 +38,20 @@ impl QueryCanceller for PgCanceller {
 }
 
 impl PgSession {
-    pub(super) async fn open(options: PgConnectOptions) -> Result<Self, String> {
+    pub(super) async fn open(options: PgConnectOptions, read_only: bool) -> Result<Self, String> {
         let mut conn = options.connect().await.map_err(|e| e.to_string())?;
         let backend_pid = sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
             .fetch_one(&mut conn)
             .await
             .map_err(|e| e.to_string())?;
+        if read_only {
+            conn.execute(super::pool::READ_ONLY_SESSION)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         Ok(Self {
             conn,
+            read_only,
             canceller: Arc::new(PgCanceller {
                 options,
                 backend_pid,
@@ -108,6 +115,9 @@ impl PgSession {
 #[async_trait]
 impl QuerySession for PgSession {
     async fn run(&mut self, sql: &str, max_rows: u64) -> Result<QueryResult, QueryError> {
+        if self.read_only {
+            check_read_only(sql)?;
+        }
         let control = controls_transaction(sql);
         if !self.autocommit && !control && self.transaction == TransactionState::None {
             self.conn.execute("BEGIN").await?;

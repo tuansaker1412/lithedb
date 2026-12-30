@@ -110,8 +110,7 @@ void MainWindow::build_query_menu()
 
 QString MainWindow::connection_driver(const QString& connectionId) const
 {
-    for (int row = 0; row < connection_model_->rowCount(); ++row) {
-        const auto* item = connection_model_->item(row);
+    for (const auto* item : connection_items()) {
         if (item->data(RoleConnectionId).toString() == connectionId) {
             return item->data(RoleDriver).toString();
         }
@@ -244,8 +243,7 @@ void MainWindow::show_history_dialog()
                     return;
                 }
                 page->set_entries(response.value("data").toArray(), [this](const QString& connectionId) {
-                    for (int row = 0; row < connection_model_->rowCount(); ++row) {
-                        const auto* item = connection_model_->item(row);
+                    for (const auto* item : connection_items()) {
                         if (item->data(RoleConnectionId).toString() == connectionId) {
                             return item->data(RoleBaseName).toString();
                         }

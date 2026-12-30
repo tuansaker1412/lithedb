@@ -15,6 +15,8 @@ struct TableTarget {
     QString schema;
     QString table;
     bool is_view = false;
+    /// The connection refuses changes.
+    bool read_only = false;
 
     /// The schema and name stay separate, because the bridge quotes each one.
     QJsonObject reference() const { return {{"schema", schema}, {"name", table}}; }
