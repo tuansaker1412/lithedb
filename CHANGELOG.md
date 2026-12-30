@@ -6,6 +6,8 @@ The format is intentionally lightweight and release-oriented.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-30
+
 ### Added
 
 - Stop button (`Ctrl+.`) that cancels only the query running in the current tab
@@ -42,6 +44,8 @@ The format is intentionally lightweight and release-oriented.
 - MySQL binary values that contain readable text are shown as text in query results, other binary values stay in hex
 - `Ctrl+F` finds text while the SQL editor has focus, and still focuses the sidebar filter elsewhere
 - PostgreSQL query results use the server's own text format, like the table view
+- MongoDB is no longer announced in the README; this release stays with SQL databases
+- Updated release metadata across Cargo, Qt CMake, Arch packages, and README to `1.1.0`
 
 ### Fixed
 
