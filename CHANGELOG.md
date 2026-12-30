@@ -6,10 +6,6 @@ The format is intentionally lightweight and release-oriented.
 
 ## [Unreleased]
 
-### Fixed
-
-- AppImage and macOS DMG builds in the release workflow, which failed with newer GCC and CMake versions on the GitHub runners
-
 ## [1.1.0] - 2026-12-30
 
 ### Added
@@ -72,6 +68,7 @@ The format is intentionally lightweight and release-oriented.
 - SQL could run on the wrong database when switching databases failed
 - One slow query blocked every other tab and connection
 - Possible crash when closing a tab while its query or table was still loading
+- AppImage and macOS DMG builds in the release workflow, which failed with newer GCC and CMake versions on the GitHub runners
 
 ## [1.0.3] - 2026-07-08
 
