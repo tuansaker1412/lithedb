@@ -7,7 +7,6 @@
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QPushButton>
-#include <QStyle>
 #include <QVBoxLayout>
 
 namespace {
@@ -61,10 +60,8 @@ SchemaChangeDialog::SchemaChangeDialog(
     layout->addWidget(error_label_);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    review_button_ = buttons->addButton(tr("Review SQL..."), QDialogButtonBox::ActionRole);
-    review_button_->setObjectName("accentPillButton");
-    review_button_->style()->unpolish(review_button_);
-    review_button_->style()->polish(review_button_);
+    review_button_ = buttons->addButton(tr("Review SQL..."), QDialogButtonBox::AcceptRole);
+    lith_ui::set_role(review_button_, "primaryButton");
     review_button_->setDefault(true);
     layout->addWidget(buttons);
     connect(review_button_, &QPushButton::clicked, this, [this]() {

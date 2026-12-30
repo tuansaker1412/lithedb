@@ -22,6 +22,9 @@ public:
         bool editable_when_added = false;
         /// Text columns can hold an empty string and the word NULL.
         bool text = true;
+        /// Numbers are aligned to the right.
+        bool number = false;
+        QString type;
     };
 
     explicit ResultTableModel(QObject* parent = nullptr);

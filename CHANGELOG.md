@@ -6,6 +6,23 @@ The format is intentionally lightweight and release-oriented.
 
 ## [Unreleased]
 
+### Changed
+
+- New look for the whole app in light and dark, with its own icons that are the same on every system
+- Tables and SQL queries share one strip of tabs
+- Every SQL tab shows its own results below the editor; each run replaces the results of the previous one
+- The sidebar shows one connection at a time, with pickers for the connection, database, and schema
+- The bar with Save and Discard appears only while a table has unsaved rows
+- Problems are reported above the tabs instead of in a message box, unless there is something to decide
+- Column headers show the type, and numbers are aligned to the right
+- `Ctrl+W` closes table tabs too, and Enter opens the selected table in the sidebar
+- Drop Database acts on the database shown in the sidebar
+
+### Added
+
+- Welcome page with the saved connections and a button for each kind of database
+- Copy menu and right-click menu for query results
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

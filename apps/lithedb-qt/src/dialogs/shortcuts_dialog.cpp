@@ -30,21 +30,21 @@ ShortcutsDialog::ShortcutsDialog(QWidget* parent)
     cardLayout->setSpacing(2);
 
     const struct { const char* key; const char* label; } shortcuts[] = {
-        {"Ctrl+T", "New query tab"},
-        {"Ctrl+W", "Close query tab"},
-        {"Ctrl+Enter", "Run selection or statement at cursor"},
-        {"Ctrl+Shift+Enter", "Run all statements in the tab"},
-        {"Ctrl+.", "Stop running query"},
-        {"Ctrl+Space", "Show SQL completions"},
-        {"Ctrl+F / Ctrl+H", "Find / replace in the SQL editor"},
-        {"Ctrl+Shift+F", "Format SQL"},
-        {"Ctrl+Shift+H", "Query history"},
-        {"Ctrl+O / Ctrl+S", "Open / save SQL file"},
-        {"Ctrl+R", "Refresh schema"},
-        {"Ctrl+Shift+C", "New connection"},
-        {"Ctrl+F", "Focus sidebar filter (outside the SQL editor)"},
-        {"F5", "Reload table data"},
-        {"F1", "Show this list"},
+        {"Ctrl+T", QT_TR_NOOP("New query tab")},
+        {"Ctrl+W", QT_TR_NOOP("Close tab")},
+        {"Ctrl+Enter", QT_TR_NOOP("Run selection or statement at cursor")},
+        {"Ctrl+Shift+Enter", QT_TR_NOOP("Run all statements in the tab")},
+        {"Ctrl+.", QT_TR_NOOP("Stop running query")},
+        {"Ctrl+Space", QT_TR_NOOP("Show SQL completions")},
+        {"Ctrl+F / Ctrl+H", QT_TR_NOOP("Find / replace in the SQL editor")},
+        {"Ctrl+Shift+F", QT_TR_NOOP("Format SQL")},
+        {"Ctrl+Shift+H", QT_TR_NOOP("Query history")},
+        {"Ctrl+O / Ctrl+S", QT_TR_NOOP("Open / save SQL file")},
+        {"Ctrl+R", QT_TR_NOOP("Refresh schema")},
+        {"Ctrl+Shift+C", QT_TR_NOOP("New connection")},
+        {"Ctrl+F", QT_TR_NOOP("Find a table (outside the SQL editor)")},
+        {"F5", QT_TR_NOOP("Reload table data")},
+        {"F1", QT_TR_NOOP("Show this list")},
     };
 
     auto* grid = new QGridLayout;
@@ -55,9 +55,8 @@ ShortcutsDialog::ShortcutsDialog(QWidget* parent)
         auto* key = new QLabel(QString::fromLatin1(entry.key), card);
         key->setObjectName("shortcutKey");
         key->setAccessibleName(QString::fromLatin1(entry.key));
-        auto* desc = new QLabel(QString::fromLatin1(entry.label), card);
-        desc->setObjectName("dimCaption");
-        desc->setAccessibleName(QString::fromLatin1(entry.label));
+        auto* desc = new QLabel(tr(entry.label), card);
+        desc->setAccessibleName(tr(entry.label));
         const int row = grid->rowCount();
         grid->addWidget(key, row, 0, Qt::AlignLeft);
         grid->addWidget(desc, row, 1);

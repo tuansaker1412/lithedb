@@ -1,5 +1,7 @@
 #include "create_table_dialog.h"
 
+#include "../components/table/typed_header_view.h"
+
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -23,6 +25,7 @@ CreateTableDialog::CreateTableDialog(const lith_models::TableTarget& target, QWi
     add_field(tr("Table name"), name_edit_);
 
     columns_ = new QTableWidget(0, ColumnCount, this);
+    columns_->setHorizontalHeader(new TypedHeaderView(columns_));
     columns_->setHorizontalHeaderLabels(
         {tr("Name"), tr("Type"), tr("Key"), tr("Not null"), tr("Auto inc."), tr("Default (SQL)")});
     columns_->verticalHeader()->hide();
@@ -43,7 +46,6 @@ CreateTableDialog::CreateTableDialog(const lith_models::TableTarget& target, QWi
     auto* add = new QPushButton(tr("Add Column"), this);
     auto* remove = new QPushButton(tr("Remove Column"), this);
     for (auto* button : {add, remove}) {
-        button->setObjectName("pillButton");
         button->setAutoDefault(false);
         actions->addWidget(button);
     }

@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QMap>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <functional>
@@ -29,17 +30,18 @@ class QStandardItem;
 class QTabWidget;
 class QTableView;
 class QTimer;
-class QToolBar;
 class QStackedWidget;
 class QStandardItemModel;
 class QWidget;
 class QPoint;
 class ConnectionSidebarWidget;
+class NoticeBar;
 class QueryEditorTabWidget;
 class QueryResultWidget;
 class SchemaChangeDialog;
 class TablePageWidget;
 class TransferDialog;
+class WelcomeWidget;
 struct StatementRun;
 
 class MainWindow : public QMainWindow
@@ -54,17 +56,22 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
-    void build_toolbar();
+    void build_menus();
     void build_central_layout();
     void seed_sidebar();
-    void seed_query_tabs();
-    void seed_data_tabs();
+    void seed_tabs();
+    /// Shows the welcome page when no tab is open.
+    void update_workspace();
+    void close_tab(int index);
+    void show_welcome_connections();
+    /// Reports a problem above the tabs. Use a message box only when the user has to decide something.
+    void show_notice(const QString& title, const QString& text);
     QueryEditorTabWidget* create_query_tab(const QString& title = QString());
     enum class RunMode { Current, Script };
     void run_query(QWidget* page, RunMode mode);
     void run_next_statement(const std::shared_ptr<StatementRun>& run);
     void finish_statement_run(const std::shared_ptr<StatementRun>& run, const QString& summary);
-    QueryResultWidget* query_result_page(const StatementRun& run, const QString& sql);
+    QueryResultWidget* query_result_page(const StatementRun& run, const QString& title);
     void end_transaction(QueryEditorTabWidget* tab, const QString& command, std::function<void()> done = {});
     void toggle_autocommit(QueryEditorTabWidget* tab, bool enabled);
     /// Asks before an action that would roll back open transactions. An empty id means every connection.
@@ -84,9 +91,7 @@ private:
     void restore_workspace();
     void schedule_workspace_save();
     void save_workspace();
-    void close_active_query_tab();
     void stop_query_for_page(QWidget* page);
-    void update_query_editor_visibility();
     void refresh_schema();
     void show_preferences_dialog();
     void show_about_dialog();
@@ -94,7 +99,6 @@ private:
     QueryEditorTabWidget* current_query_tab();
     QueryEditorTabWidget* query_tab_for_page(QWidget* page);
     void remove_query_tab_page(QWidget* page);
-    void reorder_query_tabs(int from, int to);
     void load_connections();
     void refresh_query_connection_dropdowns();
     void refresh_query_database_dropdowns();
@@ -103,7 +107,7 @@ private:
     void disconnect_active_connection();
     void close_connection(const QString& connectionId);
     void show_connections(const QJsonArray& connections);
-    void open_connection_dialog(const QString& connectionId = QString());
+    void open_connection_dialog(const QString& connectionId = QString(), const QString& driver = QString());
     void delete_selected_connection();
     void create_database_dialog(const QString& connectionId = QString());
     void drop_database_dialog(const QString& connectionId = QString(), const QString& databaseName = QString());
@@ -187,13 +191,13 @@ private:
     void start_connection_loading_animation(const QString& connectionId);
     void stop_connection_loading_animation(const QString& connectionId);
 
-    QToolBar* toolbar_ = nullptr;
     QSplitter* main_splitter_ = nullptr;
-    QSplitter* query_result_splitter_ = nullptr;
-    QStackedWidget* query_stack_ = nullptr;
-    QTabWidget* query_tabs_ = nullptr;
-    QTabWidget* data_tabs_ = nullptr;
-    QStackedWidget* data_stack_ = nullptr;
+    NoticeBar* notice_ = nullptr;
+    QStackedWidget* workspace_stack_ = nullptr;
+    WelcomeWidget* welcome_ = nullptr;
+    /// SQL tabs and table tabs, side by side.
+    QTabWidget* tabs_ = nullptr;
+    QPointer<QueryEditorTabWidget> last_query_tab_;
     ConnectionSidebarWidget* sidebar_ = nullptr;
     QLabel* status_label_ = nullptr;
     QProgressBar* status_progress_ = nullptr;

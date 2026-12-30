@@ -5,6 +5,7 @@
 #include "../../table_model_utils.h"
 #include "../../ui_helpers.h"
 #include "inline_edit_delegate.h"
+#include "typed_header_view.h"
 
 #include <QAbstractItemView>
 #include <QApplication>
@@ -22,7 +23,6 @@
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardItemModel>
-#include <QStyle>
 #include <QTableView>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -33,105 +33,30 @@ TableDataWidget::TableDataWidget(QWidget* parent)
     : QWidget(parent)
 {
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(8);
-
-    auto* toolbar = new QWidget(this);
-    toolbar->setObjectName("panelToolbar");
-    auto* toolbarLayout = new QVBoxLayout(toolbar);
-    toolbarLayout->setContentsMargins(10, 8, 10, 8);
-    toolbarLayout->setSpacing(8);
-    auto* pageRow = new QHBoxLayout;
-    auto* actionRow = new QHBoxLayout;
-    for (auto* row : {pageRow, actionRow}) {
-        row->setSpacing(8);
-        toolbarLayout->addLayout(row);
-    }
-
-    const auto icon_button = [this](
-                                 QHBoxLayout* row, const QString& icon, QStyle::StandardPixmap fallback,
-                                 const QString& name, const QString& text = {}) {
-        auto* button = lith_ui::make_flat_icon_button(icon, fallback, name, text);
-        button->setAccessibleName(name);
-        row->addWidget(button);
-        return button;
-    };
-
-    auto* reload = icon_button(pageRow, "view-refresh-symbolic", QStyle::SP_BrowserReload, tr("Reload table data (F5)"));
-    prev_button_ = icon_button(pageRow, "go-previous-symbolic", QStyle::SP_ArrowBack, tr("Previous page"));
-    next_button_ = icon_button(pageRow, "go-next-symbolic", QStyle::SP_ArrowForward, tr("Next page"));
-    prev_button_->setEnabled(false);
-    next_button_->setEnabled(false);
-    auto* pageSizeLabel = new QLabel(tr("Rows:"), this);
-    pageSizeLabel->setObjectName("dimCaption");
-    page_size_combo_ = new QComboBox(this);
-    page_size_combo_->addItems({"25", "50", "100", "200"});
-    page_size_combo_->setCurrentText("100");
-    page_size_combo_->setAccessibleName(tr("Rows per page"));
-    page_size_combo_->setToolTip(tr("Rows per page"));
-    count_button_ = new QPushButton(tr("Count Rows"), this);
-    count_button_->setObjectName("pillButton");
-    count_button_->setToolTip(tr("Count all rows that match the filters. This can take a while on a large table."));
-    count_label_ = new QLabel(this);
-    count_label_->setObjectName("dimCaption");
-    spinner_ = new QProgressBar(this);
-    spinner_->setRange(0, 0);
-    spinner_->setTextVisible(false);
-    spinner_->setFixedWidth(96);
-    spinner_->hide();
-    status_label_ = new QLabel(tr("No data loaded"), this);
-    status_label_->setObjectName("dimCaption");
-    pageRow->addWidget(pageSizeLabel);
-    pageRow->addWidget(page_size_combo_);
-    pageRow->addWidget(count_button_);
-    pageRow->addWidget(count_label_);
-    pageRow->addStretch(1);
-    pageRow->addWidget(spinner_);
-    pageRow->addWidget(status_label_);
-
-    auto* add = icon_button(actionRow, "list-add-symbolic", QStyle::SP_FileDialogNewFolder, tr("Add row"));
-    auto* duplicate =
-        icon_button(actionRow, "edit-copy-symbolic", QStyle::SP_FileDialogContentsView, tr("Duplicate selected row"));
-    auto* form = icon_button(
-        actionRow, "document-edit-symbolic", QStyle::SP_FileDialogDetailedView, tr("Edit selected row in a form"));
-    auto* remove =
-        icon_button(actionRow, "user-trash-symbolic", QStyle::SP_TrashIcon, tr("Delete selected rows"));
-    edit_actions_ = {add, duplicate, form, remove};
-    build_filter_row(actionRow);
-    auto* exportButton = new QPushButton(tr("Export..."), this);
-    exportButton->setToolTip(tr("Save all rows of the table to a file"));
-    auto* importButton = new QPushButton(tr("Import CSV..."), this);
-    edit_actions_.append(importButton);
-    importButton->setToolTip(tr("Add the rows of a CSV file to the table"));
-    discard_button_ = new QPushButton(tr("Discard"), this);
-    save_button_ = new QPushButton(tr("Save"), this);
-    for (auto* button : {exportButton, importButton, discard_button_}) {
-        button->setObjectName("pillButton");
-    }
-    save_button_->setObjectName("accentPillButton");
-    save_button_->setToolTip(tr("Save all changes in one transaction"));
-    actionRow->addWidget(exportButton);
-    actionRow->addWidget(importButton);
-    pageRow->addWidget(discard_button_);
-    pageRow->addWidget(save_button_);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    layout->addWidget(build_tool_row());
+    layout->addWidget(build_filter_chips());
 
     model_ = new ResultTableModel(this);
     grid_ = new QTableView(this);
     grid_->setObjectName("tableDataGrid");
     grid_->setModel(model_);
     grid_->setItemDelegate(new InlineEditDelegate(grid_));
+    grid_->setHorizontalHeader(new TypedHeaderView(grid_));
     grid_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     grid_->horizontalHeader()->setStretchLastSection(true);
     grid_->horizontalHeader()->setMinimumSectionSize(96);
-    grid_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    grid_->horizontalHeader()->setDefaultSectionSize(150);
     grid_->horizontalHeader()->setSortIndicatorShown(true);
     grid_->horizontalHeader()->setSortIndicatorClearable(true);
     grid_->horizontalHeader()->setSectionsClickable(true);
+    grid_->horizontalHeader()->setHighlightSections(false);
     grid_->verticalHeader()->hide();
+    grid_->verticalHeader()->setDefaultSectionSize(29);
     grid_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
     grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
-    grid_->setShowGrid(false);
     grid_->setSortingEnabled(false);
     grid_->setContextMenuPolicy(Qt::CustomContextMenu);
     grid_->setAccessibleName(tr("Table data grid"));
@@ -139,22 +64,18 @@ TableDataWidget::TableDataWidget(QWidget* parent)
                            "you press Save. Right-click for filters, NULL and foreign keys."));
 
     stack_ = new QStackedWidget(this);
-    stack_->addWidget(lith_ui::make_loading_state("Loading table rows", "Fetching the current page and keeping the window responsive."));
+    stack_->addWidget(lith_ui::make_loading_state(tr("Loading rows"), QString()));
     stack_->addWidget(lith_ui::make_empty_state(
-        "No rows on this page",
-        "Try another page, change the filters, or insert a new row.",
-        "view-list-symbolic",
-        QStyle::SP_FileDialogListView));
+        tr("No rows here"), tr("The table is empty, or the filters hide every row."), "table"));
     stack_->addWidget(grid_);
     stack_->setCurrentIndex(1);
-    // In a short pane the rows give way before the toolbar does.
+    // In a short window the rows give way before the bars do.
     stack_->setMinimumHeight(60);
-    toolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-
-    layout->addWidget(toolbar);
     layout->addWidget(stack_, 1);
+    changes_row_ = build_changes_row();
+    layout->addWidget(changes_row_);
+    layout->addWidget(build_footer_row());
 
-    connect(reload, &QToolButton::clicked, this, &TableDataWidget::reloadRequested);
     connect(prev_button_, &QToolButton::clicked, this, &TableDataWidget::previousPageRequested);
     connect(next_button_, &QToolButton::clicked, this, &TableDataWidget::nextPageRequested);
     connect(page_size_combo_, &QComboBox::currentTextChanged, this, [this](const QString& text) {
@@ -172,17 +93,6 @@ TableDataWidget::TableDataWidget(QWidget* parent)
         sort_descending_ = order == Qt::DescendingOrder;
         emit queryChanged();
     });
-    connect(add, &QToolButton::clicked, this, [this]() { add_row(-1); });
-    connect(duplicate, &QToolButton::clicked, this, [this]() {
-        const auto rows = selected_rows();
-        if (!rows.isEmpty()) {
-            add_row(rows.first());
-        }
-    });
-    connect(form, &QToolButton::clicked, this, &TableDataWidget::editInFormRequested);
-    connect(remove, &QToolButton::clicked, this, &TableDataWidget::delete_selected_rows);
-    connect(exportButton, &QPushButton::clicked, this, &TableDataWidget::exportRequested);
-    connect(importButton, &QPushButton::clicked, this, &TableDataWidget::importRequested);
     connect(discard_button_, &QPushButton::clicked, this, [this]() {
         prepare_for_model_reset();
         model_->discardChanges();
@@ -234,22 +144,32 @@ QProgressBar* TableDataWidget::spinner() const { return spinner_; }
 QStackedWidget* TableDataWidget::stack() const { return stack_; }
 QComboBox* TableDataWidget::page_size_combo() const { return page_size_combo_; }
 
-void TableDataWidget::build_filter_row(QHBoxLayout* row)
+QWidget* TableDataWidget::build_tool_row()
 {
+    QHBoxLayout* row = nullptr;
+    auto* bar = lith_ui::make_row("toolRow", row, this);
     condition_edit_ = new QLineEdit(this);
-    condition_edit_->setPlaceholderText(tr("WHERE condition in SQL, then Enter"));
+    condition_edit_->setPlaceholderText(tr("Filter with SQL, such as city = 'Hanoi'"));
+    condition_edit_->setToolTip(tr("A condition as after WHERE. Press Enter to use it."));
+    condition_edit_->addAction(lith_ui::icon("filter", lith_ui::IconTone::Muted), QLineEdit::LeadingPosition);
     condition_edit_->setClearButtonEnabled(true);
     condition_edit_->setAccessibleName(tr("WHERE condition"));
-    condition_edit_->setMinimumWidth(200);
-    filter_chips_ = new QWidget(this);
-    auto* chips = new QHBoxLayout(filter_chips_);
-    chips->setContentsMargins(0, 0, 0, 0);
-    chips->setSpacing(6);
-    auto* add = new QPushButton(tr("Add Filter..."), this);
-    add->setObjectName("pillButton");
+    condition_edit_->setMinimumWidth(120);
+    auto* add = lith_ui::make_button(tr("Add Filter"), "plus", this);
+    auto* reload = lith_ui::make_icon_button("refresh", tr("Reload table data (F5)"), this);
+    auto* exportButton = lith_ui::make_button(tr("Export"), "export", this);
+    exportButton->setToolTip(tr("Save the rows of the table to a file"));
+    auto* importButton = lith_ui::make_button(tr("Import"), "import", this);
+    importButton->setToolTip(tr("Add the rows of a CSV file to the table"));
+    edit_actions_.append(importButton);
     row->addWidget(condition_edit_, 1);
-    row->addWidget(filter_chips_);
     row->addWidget(add);
+    row->addWidget(reload);
+    row->addWidget(exportButton);
+    row->addWidget(importButton);
+    connect(reload, &QToolButton::clicked, this, &TableDataWidget::reloadRequested);
+    connect(exportButton, &QPushButton::clicked, this, &TableDataWidget::exportRequested);
+    connect(importButton, &QPushButton::clicked, this, &TableDataWidget::importRequested);
     connect(condition_edit_, &QLineEdit::returnPressed, this, &TableDataWidget::queryChanged);
     connect(condition_edit_, &QLineEdit::textChanged, this, [this](const QString& text) {
         // The clear button has no signal of its own.
@@ -261,6 +181,97 @@ void TableDataWidget::build_filter_row(QHBoxLayout* row)
         const auto current = grid_->currentIndex();
         add_filter_from_dialog(current.isValid() ? column_names().value(current.column()) : QString());
     });
+    return bar;
+}
+
+QWidget* TableDataWidget::build_filter_chips()
+{
+    QHBoxLayout* chips = nullptr;
+    filter_chips_ = lith_ui::make_row("toolRow", chips, this);
+    chips->setContentsMargins(12, 5, 12, 5);
+    chips->setSpacing(6);
+    filter_chips_->hide();
+    return filter_chips_;
+}
+
+QWidget* TableDataWidget::build_changes_row()
+{
+    QHBoxLayout* row = nullptr;
+    auto* bar = lith_ui::make_row("changesRow", row, this);
+    changes_label_ = new QLabel(bar);
+    changes_label_->setObjectName("strongText");
+    changes_detail_ = new QLabel(bar);
+    changes_detail_->setObjectName("dimCaption");
+    discard_button_ = lith_ui::make_button(tr("Discard"), QString(), bar);
+    discard_button_->setToolTip(tr("Forget all changes that are not saved"));
+    save_button_ = lith_ui::make_primary_button(tr("Save"), QString(), bar);
+    save_button_->setToolTip(tr("Save all changes in one transaction"));
+    row->addWidget(changes_label_);
+    row->addWidget(changes_detail_);
+    row->addStretch(1);
+    row->addWidget(discard_button_);
+    row->addWidget(save_button_);
+    return bar;
+}
+
+QWidget* TableDataWidget::build_footer_row()
+{
+    QHBoxLayout* row = nullptr;
+    auto* bar = lith_ui::make_row("footerRow", row, this);
+    row->setContentsMargins(8, 4, 8, 4);
+    auto* add = lith_ui::make_flat_button(tr("Add Row"), "plus", bar);
+    add->setAccessibleName(tr("Add row"));
+    auto* more = lith_ui::make_icon_button("more", tr("Actions for the selected rows"), bar);
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto* menu = new QMenu(more);
+    more->setMenu(menu);
+    auto* duplicate = menu->addAction(lith_ui::icon("copy"), tr("Duplicate Row"));
+    auto* form = menu->addAction(tr("Edit in Form..."));
+    auto* remove = menu->addAction(tr("Delete Rows\tDel"));
+    edit_actions_.append(add);
+    edit_actions_.append(more);
+
+    spinner_ = new QProgressBar(bar);
+    spinner_->setRange(0, 0);
+    spinner_->setTextVisible(false);
+    spinner_->setFixedWidth(72);
+    spinner_->hide();
+    status_label_ = new QLabel(tr("No data loaded"), bar);
+    status_label_->setObjectName("dimCaption");
+    count_label_ = new QLabel(bar);
+    count_label_->setObjectName("dimCaption");
+    count_button_ = lith_ui::make_flat_button(tr("Count All"), QString(), bar);
+    count_button_->setToolTip(tr("Count all rows that match the filters. This can take a while on a large table."));
+    page_size_combo_ = new QComboBox(bar);
+    page_size_combo_->addItems({"25", "50", "100", "200"});
+    page_size_combo_->setCurrentText("100");
+    page_size_combo_->setAccessibleName(tr("Rows per page"));
+    page_size_combo_->setToolTip(tr("Rows per page"));
+    prev_button_ = lith_ui::make_icon_button("chevron-left", tr("Previous page"), bar);
+    next_button_ = lith_ui::make_icon_button("chevron-right", tr("Next page"), bar);
+    prev_button_->setEnabled(false);
+    next_button_->setEnabled(false);
+    row->addWidget(add);
+    row->addWidget(more);
+    row->addStretch(1);
+    row->addWidget(spinner_);
+    row->addWidget(status_label_);
+    row->addWidget(count_label_);
+    row->addWidget(count_button_);
+    row->addWidget(page_size_combo_);
+    row->addWidget(prev_button_);
+    row->addWidget(next_button_);
+
+    connect(add, &QPushButton::clicked, this, [this]() { add_row(-1); });
+    connect(duplicate, &QAction::triggered, this, [this]() {
+        const auto rows = selected_rows();
+        if (!rows.isEmpty()) {
+            add_row(rows.first());
+        }
+    });
+    connect(form, &QAction::triggered, this, &TableDataWidget::editInFormRequested);
+    connect(remove, &QAction::triggered, this, &TableDataWidget::delete_selected_rows);
+    return bar;
 }
 
 QStringList TableDataWidget::column_names() const
@@ -343,16 +354,18 @@ void TableDataWidget::show_sort()
 
 void TableDataWidget::show_filters()
 {
-    auto* chips = filter_chips_->layout();
+    auto* chips = static_cast<QHBoxLayout*>(filter_chips_->layout());
     while (auto* item = chips->takeAt(0)) {
-        item->widget()->hide();
-        item->widget()->deleteLater();
+        if (item->widget()) {
+            item->widget()->hide();
+            item->widget()->deleteLater();
+        }
         delete item;
     }
     for (int position = 0; position < filters_.size(); ++position) {
         const auto text = FilterDialog::describe(filters_.at(position).toObject());
         auto* chip = new QPushButton(text + QStringLiteral("  \u00d7"), filter_chips_);
-        chip->setObjectName("pillButton");
+        chip->setObjectName("filterChip");
         chip->setAccessibleName(tr("Remove filter: %1").arg(text));
         chip->setToolTip(tr("Remove this filter"));
         chips->addWidget(chip);
@@ -362,6 +375,7 @@ void TableDataWidget::show_filters()
             emit queryChanged();
         });
     }
+    chips->addStretch(1);
     filter_chips_->setVisible(!filters_.isEmpty());
 }
 
@@ -395,6 +409,8 @@ void TableDataWidget::set_structure(const QStandardItemModel* structure, const Q
             const auto type = info.value("data_type").toString();
             const bool generated = read_only_ || info.value("generated").toBool();
             const bool key = info.value("is_primary_key").toBool() || info.value("auto_increment").toBool();
+            column.type = type;
+            column.number = lith_table::is_numeric_type(type);
             column.editable_when_added = !generated;
             column.editable = !generated && !key && !lith_table::is_binary_type(type);
             column.text = type.isEmpty() || type.startsWith("enum")
@@ -549,10 +565,51 @@ void TableDataWidget::show_context_menu(const QPoint& pos)
 void TableDataWidget::update_change_buttons()
 {
     const int count = model_->changedRowCount();
-    save_button_->setVisible(count > 0 || saving_);
+    int edited = 0;
+    int added = 0;
+    int deleted = 0;
+    for (int row = 0; count > 0 && row < model_->rowCount(); ++row) {
+        const auto state = model_->rowState(row);
+        edited += state == ResultTableModel::RowState::Edited;
+        added += state == ResultTableModel::RowState::Added;
+        deleted += state == ResultTableModel::RowState::Deleted;
+    }
+    QStringList parts;
+    for (const auto& [number, text] :
+        {std::pair(edited, tr("%1 edited")), std::pair(added, tr("%1 added")), std::pair(deleted, tr("%1 deleted"))}) {
+        if (number > 0) {
+            parts.append(text.arg(number));
+        }
+    }
+    changes_row_->setVisible(count > 0 || saving_);
+    changes_label_->setText(saving_ ? tr("Saving...") : count == 1 ? tr("1 unsaved row") : tr("%1 unsaved rows").arg(count));
+    changes_detail_->setText(saving_ ? QString() : parts.join(", "));
     save_button_->setText(saving_ ? tr("Stop") : count == 1 ? tr("Save 1 Row") : tr("Save %1 Rows").arg(count));
     discard_button_->setVisible(count > 0 && !saving_);
 }
+
+void TableDataWidget::show_loading(bool loading)
+{
+    ready_ = false;
+    spinner_->setVisible(loading);
+    if (loading) {
+        status_label_->setText(tr("Loading..."));
+    }
+}
+
+void TableDataWidget::show_range(quint64 first, int count)
+{
+    range_text_ = count == 0 ? tr("No rows") : tr("Rows %1 to %2").arg(first).arg(first + count - 1);
+    restore_range();
+}
+
+void TableDataWidget::restore_range()
+{
+    ready_ = true;
+    status_label_->setText(range_text_);
+}
+
+bool TableDataWidget::is_ready() const { return ready_; }
 
 void TableDataWidget::set_saving(bool saving)
 {
@@ -568,7 +625,7 @@ void TableDataWidget::set_saving(bool saving)
 void TableDataWidget::set_counting(bool counting)
 {
     counting_ = counting;
-    count_button_->setText(counting ? tr("Stop") : tr("Count Rows"));
+    count_button_->setText(counting ? tr("Stop") : tr("Count All"));
     if (counting) {
         count_label_->setText(tr("Counting..."));
     }
@@ -577,8 +634,8 @@ void TableDataWidget::set_counting(bool counting)
 void TableDataWidget::show_count(qint64 count)
 {
     count_label_->setText(count < 0 ? QString()
-            : count == 1            ? tr("1 row in total")
-                                    : tr("%1 rows in total").arg(QLocale().toString(count)));
+            : count == 1            ? tr("of 1")
+                                    : tr("of %1").arg(QLocale().toString(count)));
 }
 
 void TableDataWidget::prepare_for_model_reset()

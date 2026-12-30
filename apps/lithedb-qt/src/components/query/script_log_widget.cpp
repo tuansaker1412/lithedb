@@ -1,5 +1,7 @@
 #include "script_log_widget.h"
 
+#include "../table/typed_header_view.h"
+
 #include <QHeaderView>
 #include <QLabel>
 #include <QPointer>
@@ -10,18 +12,21 @@ ScriptLogWidget::ScriptLogWidget(QWidget* parent)
     : QWidget(parent)
 {
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(8);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
     summary_label_ = new QLabel(this);
     summary_label_->setObjectName("dimCaption");
+    summary_label_->setContentsMargins(12, 7, 12, 7);
     layout->addWidget(summary_label_);
 
     table_ = new QTableWidget(0, 3, this);
+    table_->setHorizontalHeader(new TypedHeaderView(table_));
     table_->setHorizontalHeaderLabels({tr("#"), tr("Statement"), tr("Result")});
     table_->setAccessibleName(tr("Script results"));
     table_->setWhatsThis(tr("The outcome of every statement in the script. Double-click a statement that returned rows to open its result."));
     table_->verticalHeader()->hide();
-    table_->setShowGrid(false);
+    table_->setObjectName("scriptLog");
+    table_->verticalHeader()->setDefaultSectionSize(29);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setWordWrap(false);
@@ -43,6 +48,7 @@ void ScriptLogWidget::start(int statementCount)
 {
     statement_count_ = statementCount;
     table_->setRowCount(0);
+    summary_label_->show();
     summary_label_->setText(tr("Running statement 1 of %1...").arg(statementCount));
 }
 
@@ -72,5 +78,7 @@ void ScriptLogWidget::add_entry(const QString& sql, const QString& outcome, bool
 
 void ScriptLogWidget::finish(const QString& summary)
 {
+    // The header of the results shows the summary.
     summary_label_->setText(summary);
+    summary_label_->hide();
 }

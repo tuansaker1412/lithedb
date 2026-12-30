@@ -11,6 +11,8 @@
 
 #include "../bridge_client.h"
 #include "../models/connection_tree_roles.h"
+#include "../components/welcome_widget.h"
+#include "../icons.h"
 #include "../theme.h"
 
 #include <QComboBox>
@@ -75,15 +77,19 @@ void MainWindow::refresh_connection_buttons()
     const bool isActive = hasSelection && connected_connection_ids_.contains(selectedConnectionId);
     const bool isConnecting = hasSelection && loading_connections_.contains(selectedConnectionId);
     sidebar_->set_connection_actions_enabled(hasSelection, isActive, isConnecting);
+    welcome_->set_connected(isActive && !isConnecting);
 }
 
-void MainWindow::open_connection_dialog(const QString& connectionId)
+void MainWindow::open_connection_dialog(const QString& connectionId, const QString& driver)
 {
     QJsonObject initial;
+    if (!driver.isEmpty()) {
+        initial.insert("driver", driver);
+    }
     if (!connectionId.isEmpty()) {
         const auto* item = connection_item(connectionId);
         if (!item) {
-            status_label_->setText("Connection not found");
+            status_label_->setText(tr("Connection not found"));
             return;
         }
         initial = item->data(RoleSettings).toJsonObject();
@@ -118,14 +124,14 @@ void MainWindow::open_connection_dialog(const QString& connectionId)
 
 void MainWindow::load_connections()
 {
-    status_label_->setText("Loading connections...");
+    status_label_->setText(tr("Loading connections..."));
     if (connection_model_->rowCount() == 0) {
         sidebar_->set_view_mode(ConnectionSidebarWidget::ViewMode::Loading);
     }
     BridgeClient::instance()->send_command("list-connections", {}, [this](const QJsonObject& response) {
         const auto data = response.value("data");
         if (response.contains("error") || !data.isArray()) {
-            status_label_->setText("Failed to load connections");
+            status_label_->setText(tr("Failed to load connections"));
             refresh_connection_buttons();
             sidebar_->set_view_mode(connection_model_->rowCount() == 0
                     ? ConnectionSidebarWidget::ViewMode::Empty
@@ -143,9 +149,10 @@ void MainWindow::load_connections()
         if (auto* item = connection_item(selectedId)) {
             sidebar_->tree_view()->setCurrentIndex(item->index());
         }
+        show_welcome_connections();
         refresh_query_connection_dropdowns();
         refresh_query_database_dropdowns();
-        status_label_->setText(list.isEmpty() ? QString("No connections") : QString("Loaded %1 connection(s)").arg(list.size()));
+        status_label_->setText(list.isEmpty() ? tr("No connections") : tr("Loaded %1 connection(s)").arg(list.size()));
         refresh_connection_buttons();
         sidebar_->set_view_mode(
             list.isEmpty() ? ConnectionSidebarWidget::ViewMode::Empty : ConnectionSidebarWidget::ViewMode::Content);
@@ -181,7 +188,7 @@ void MainWindow::show_connections(const QJsonArray& connections)
         }
         auto*& parent = folders[folder.toLower() + '\n' + folder];
         if (!parent) {
-            parent = new QStandardItem(lith_mainwindow::group_item_icon(), folder);
+            parent = new QStandardItem(folder);
             parent->setData("folder", RoleKind);
         }
         parent->appendRow(item);
@@ -221,19 +228,25 @@ void MainWindow::refresh_query_connection_dropdowns()
     show_connection_colors();
 }
 
-/// Marks every tab with the color of its connection.
+/// Gives the icon of every tab the color of its connection.
 void MainWindow::show_connection_colors()
 {
-    QHash<QString, QIcon> icons;
+    QHash<QString, QJsonObject> settings;
     for (const auto* item : connection_items()) {
-        icons.insert(item->data(RoleConnectionId).toString(), connection_icon(item));
+        settings.insert(item->data(RoleConnectionId).toString(),
+            item->data(RoleSettings).toJsonObject().value("options").toObject());
     }
-    for (const auto& state : query_tab_states_) {
-        const auto id = state.widget->connection_combo()->currentData().toString();
-        query_tabs_->setTabIcon(query_tabs_->indexOf(state.widget), icons.value(id));
-    }
-    for (int index = 0; index < data_tabs_->count(); ++index) {
-        data_tabs_->setTabIcon(index, icons.value(data_tabs_->widget(index)->property("connectionId").toString()));
+    for (int index = 0; index < tabs_->count(); ++index) {
+        auto* page = tabs_->widget(index);
+        auto* query = query_tab_for_page(page);
+        const auto id = query ? query->connection_combo()->currentData().toString() : page->property("connectionId").toString();
+        const auto options = settings.value(id);
+        const auto color = lith_theme::connection_color(options.value("color").toString());
+        const auto name = query ? "code" : "table";
+        tabs_->setTabIcon(index, color.isValid() ? lith_ui::icon(name, color) : lith_ui::icon(name, lith_ui::IconTone::Muted));
+        if (query) {
+            query->set_read_only(options.value("read_only").toBool());
+        }
     }
 }
 
@@ -257,7 +270,7 @@ void MainWindow::refresh_query_database_dropdowns()
         };
         set_available(enabled);
         if (!enabled) {
-            databaseCombo->addItem("Connect first");
+            databaseCombo->addItem(tr("Connect first"));
             continue;
         }
 
@@ -276,7 +289,7 @@ void MainWindow::refresh_query_database_dropdowns()
         }
 
         if (databaseNames.isEmpty()) {
-            databaseCombo->addItem("No databases loaded");
+            databaseCombo->addItem(tr("No databases loaded"));
             set_available(false);
             continue;
         }
@@ -300,7 +313,7 @@ void MainWindow::delete_selected_connection()
 {
     auto* item = selected_connection_item();
     if (!item) {
-        status_label_->setText("Select a connection first");
+        status_label_->setText(tr("Select a connection first"));
         return;
     }
     const auto connectionId = item->data(RoleConnectionId).toString();
@@ -316,14 +329,14 @@ void MainWindow::delete_selected_connection()
     if (button != QMessageBox::Yes) {
         return;
     }
-    status_label_->setText(QString("Deleting %1...").arg(connectionName));
+    status_label_->setText(tr("Deleting %1...").arg(connectionName));
     BridgeClient::instance()->send_command("delete-connection", {connectionId},
         [this, connectionId, connectionName](const QJsonObject& response) {
             if (response.contains("error")) {
                 const auto err = response.value("error").toString();
-                QMessageBox::warning(this, "Delete Connection",
-                    err.isEmpty() ? "Failed to delete the connection." : err);
-                status_label_->setText("Delete failed");
+                show_notice(tr("Delete Connection"),
+                    err.isEmpty() ? tr("Failed to delete the connection.") : err);
+                status_label_->setText(tr("Delete failed"));
                 return;
             }
             if (is_connected(connectionId)) {
@@ -339,25 +352,25 @@ void MainWindow::connect_selected_connection()
 {
     auto* item = selected_connection_item();
     if (!item) {
-        status_label_->setText("Select a connection first");
+        status_label_->setText(tr("Select a connection first"));
         return;
     }
     const auto connectionId = item->data(RoleConnectionId).toString();
     if (connectionId.isEmpty()) {
-        status_label_->setText("Invalid connection");
+        status_label_->setText(tr("Invalid connection"));
         return;
     }
     if (connected_connection_ids_.contains(connectionId)) {
-        status_label_->setText("Already connected");
+        status_label_->setText(tr("Already connected"));
         return;
     }
     if (loading_connections_.contains(connectionId)) {
-        status_label_->setText("Already connecting — click Cancel to abort");
+        status_label_->setText(tr("Already connecting"));
         return;
     }
     start_connection_loading_animation(connectionId);
     refresh_connection_buttons();
-    status_label_->setText(QString("Connecting to %1... (Cancel to abort)").arg(item->data(RoleBaseName).toString()));
+    status_label_->setText(tr("Connecting to %1... (Cancel to abort)").arg(item->data(RoleBaseName).toString()));
     send_connect(connectionId);
 }
 
@@ -392,11 +405,11 @@ void MainWindow::send_connect(const QString& connectionId, const QString& truste
                 const bool cancelled = !hostKey.isEmpty() || err.contains(QStringLiteral("cancelled"), Qt::CaseInsensitive)
                     || err.contains(QStringLiteral("exited"), Qt::CaseInsensitive);
                 if (cancelled) {
-                    status_label_->setText("Connection cancelled");
+                    status_label_->setText(tr("Connection cancelled"));
                 } else {
-                    status_label_->setText("Connect failed");
-                    QMessageBox::warning(this, "Connect Failed",
-                        err.isEmpty() ? "Could not connect to the selected database." : err);
+                    status_label_->setText(tr("Connect failed"));
+                    show_notice(tr("Connect Failed"),
+                        err.isEmpty() ? tr("Could not connect to the selected database.") : err);
                 }
                 sidebar_->set_view_mode(ConnectionSidebarWidget::ViewMode::Content);
                 refresh_connection_buttons();
@@ -412,14 +425,14 @@ void MainWindow::disconnect_active_connection()
 {
     auto* item = selected_connection_item();
     if (!item) {
-        status_label_->setText("Select a connection to disconnect");
+        status_label_->setText(tr("Select a connection to disconnect"));
         return;
     }
     const auto connectionId = item->data(RoleConnectionId).toString();
     const bool isConnecting = loading_connections_.contains(connectionId);
     const bool isActive = connected_connection_ids_.contains(connectionId);
     if (!isConnecting && !isActive) {
-        status_label_->setText("This connection is not connected");
+        status_label_->setText(tr("This connection is not connected"));
         return;
     }
 
@@ -440,7 +453,7 @@ void MainWindow::disconnect_active_connection()
         item->removeRows(0, item->rowCount());
         BridgeClient::instance()->send_command(
             QStringLiteral("cancel-connect"), {connectionId}, nullptr);
-        status_label_->setText(QString("Cancelled connecting to %1").arg(item->data(RoleBaseName).toString()));
+        status_label_->setText(tr("Cancelled connecting to %1").arg(item->data(RoleBaseName).toString()));
         sidebar_->set_view_mode(ConnectionSidebarWidget::ViewMode::Content);
         refresh_query_database_dropdowns();
         refresh_connection_buttons();
@@ -468,7 +481,7 @@ void MainWindow::close_connection(const QString& connectionId)
         item->setText(lith_mainwindow::connection_label(item));
         lith_mainwindow::apply_connection_status_icon(item, false);
         item->removeRows(0, item->rowCount());
-        status_label_->setText(QString("Disconnected from %1").arg(item->data(RoleBaseName).toString()));
+        status_label_->setText(tr("Disconnected from %1").arg(item->data(RoleBaseName).toString()));
     }
     if (connected_connection_ids_.isEmpty()) {
         setWindowTitle("LitheDB");
@@ -480,18 +493,15 @@ void MainWindow::close_connection(const QString& connectionId)
 void MainWindow::close_tabs_for_connection(const QString& connectionId)
 {
     if (connectionId.isEmpty()) return;
-    for (int index = data_tabs_->count() - 1; index >= 0; --index) {
-        auto* page = data_tabs_->widget(index);
+    for (int index = tabs_->count() - 1; index >= 0; --index) {
+        auto* page = tabs_->widget(index);
         if (!page) continue;
         if (page->property("connectionId").toString() != connectionId) continue;
-        data_tabs_->removeTab(index);
+        tabs_->removeTab(index);
         page->deleteLater();
     }
-    if (data_tabs_->count() == 0) {
-        data_stack_->setCurrentIndex(0);
-    } else {
-        sync_current_table_page();
-    }
+    update_workspace();
+    sync_current_table_page();
 }
 
 void MainWindow::start_connection_loading_animation(const QString& connectionId)
@@ -505,7 +515,7 @@ void MainWindow::start_connection_loading_animation(const QString& connectionId)
     lc.baseName = item->data(RoleBaseName).toString();
     loading_connections_.insert(connectionId, lc);
     item->setIcon(lith_mainwindow::rotated_connection_loading_icon(0));
-    item->setToolTip("Connecting... Click Cancel to abort");
+    item->setToolTip(tr("Connecting... Click Cancel to abort"));
     if (!loading_animation_timer_) {
         loading_animation_timer_ = new QTimer(this);
         connect(loading_animation_timer_, &QTimer::timeout, this, [this]() {
@@ -536,11 +546,11 @@ QStandardItem* MainWindow::target_connection(const QString& connectionId)
 {
     auto* item = connectionId.isEmpty() ? selected_connection_item() : connection_item(connectionId);
     if (!item || !is_connected(item->data(RoleConnectionId).toString())) {
-        QMessageBox::information(this, tr("No Active Connection"), tr("Select a connected server in the sidebar first."));
+        show_notice(tr("No Active Connection"), tr("Select a connected server in the sidebar first."));
         return nullptr;
     }
     if (item->data(RoleSettings).toJsonObject().value("options").toObject().value("read_only").toBool()) {
-        QMessageBox::information(this, tr("Read-Only Connection"),
+        show_notice(tr("Read-Only Connection"),
             tr("\"%1\" is read-only. Turn that off in the connection settings to make changes.")
                 .arg(item->data(RoleBaseName).toString()));
         return nullptr;
@@ -555,8 +565,8 @@ void MainWindow::create_database_dialog(const QString& connectionId)
     const auto targetConnectionId = conn_item->data(RoleConnectionId).toString();
     const auto driver = conn_item->data(RoleDriver).toString();
     if (driver == "SQLite") {
-        QMessageBox::information(this, "SQLite Not Supported",
-            "SQLite databases are file-based.\nCreate a new connection to use a different SQLite file.");
+        show_notice(tr("SQLite Not Supported"),
+            tr("A SQLite database is a file. Create a new connection to use another one."));
         return;
     }
     CreateDatabaseDialog dialog(this);
@@ -567,12 +577,12 @@ void MainWindow::create_database_dialog(const QString& connectionId)
             {targetConnectionId, db_name},
             [this, db_name](const QJsonObject& response) {
                 if (!response.contains("error")) {
-                    status_label_->setText(QString("Database '%1' created successfully").arg(db_name));
+                    status_label_->setText(tr("Database '%1' created successfully").arg(db_name));
                     refresh_schema();
                 } else {
                     QString error = response.value("error").toString().trimmed();
-                    QMessageBox::warning(this, "Create Database Failed",
-                        error.isEmpty() ? "Failed to create database." : error);
+                    show_notice(tr("Create Database Failed"),
+                        error.isEmpty() ? tr("Failed to create database.") : error);
                 }
             }
         );
@@ -586,28 +596,17 @@ void MainWindow::drop_database_dialog(const QString& connectionId, const QString
     const auto targetConnectionId = conn_item->data(RoleConnectionId).toString();
     const auto driver = conn_item->data(RoleDriver).toString();
     if (driver == "SQLite") {
-        QMessageBox::information(this, "SQLite Not Supported",
-            "SQLite databases are file-based.\nUse 'Delete Connection' to remove a database file.");
+        show_notice(tr("SQLite Not Supported"),
+            tr("A SQLite database is a file. Delete the file to remove it."));
         return;
     }
     QString targetDb = databaseName;
     if (targetDb.isEmpty()) {
-        auto* selectedItem = connection_model_->itemFromIndex(sidebar_->tree_view()->currentIndex());
-        if (selectedItem) {
-            auto* walkItem = selectedItem;
-            while (walkItem && walkItem->data(RoleKind).toString() != "database" && walkItem->parent()) {
-                walkItem = walkItem->parent();
-            }
-            if (walkItem && walkItem->data(RoleKind).toString() == "database") {
-                targetDb = walkItem->data(RoleDatabase).toString();
-            }
-        }
+        targetDb = sidebar_->shown_database(targetConnectionId);
     }
-    // The open table may belong to another connection.
-    if (targetDb.isEmpty() && current_connection_id_ == targetConnectionId) targetDb = current_database_;
     if (targetDb.isEmpty()) {
-        QMessageBox::information(this, "No Database Selected",
-            "Please select a database in the sidebar to drop.");
+        show_notice(tr("No Database Selected"),
+            tr("Please select a database in the sidebar to drop."));
         return;
     }
     QString conn_name = conn_item->data(RoleBaseName).toString();
@@ -618,12 +617,12 @@ void MainWindow::drop_database_dialog(const QString& connectionId, const QString
             {targetConnectionId, targetDb},
             [this, targetDb](const QJsonObject& response) {
                 if (!response.contains("error")) {
-                    status_label_->setText(QString("Database '%1' dropped successfully").arg(targetDb));
+                    status_label_->setText(tr("Database '%1' dropped successfully").arg(targetDb));
                     refresh_schema();
                 } else {
                     QString error = response.value("error").toString().trimmed();
-                    QMessageBox::warning(this, "Drop Database Failed",
-                        error.isEmpty() ? "Failed to drop database." : error);
+                    show_notice(tr("Drop Database Failed"),
+                        error.isEmpty() ? tr("Failed to drop database.") : error);
                 }
             }
         );
@@ -653,7 +652,7 @@ void MainWindow::seed_sidebar()
         if (const auto* item = selected_connection_item()) {
             open_connection_dialog(item->data(RoleConnectionId).toString());
         } else {
-            status_label_->setText("Select a connection to edit");
+            status_label_->setText(tr("Select a connection to edit"));
         }
     });
     connect(sidebar_, &ConnectionSidebarWidget::deleteConnectionRequested, this, [this]() { delete_selected_connection(); });
@@ -671,6 +670,8 @@ void MainWindow::seed_sidebar()
     connect(sidebar_, &ConnectionSidebarWidget::dropDatabaseRequested, this, [this](const QString& connectionId, const QString& databaseName) {
         drop_database_dialog(connectionId, databaseName);
     });
+    connect(sidebar_, &ConnectionSidebarWidget::historyRequested, this, &MainWindow::show_history_dialog);
+    connect(sidebar_, &ConnectionSidebarWidget::preferencesRequested, this, &MainWindow::show_preferences_dialog);
     connect(sidebar_, &ConnectionSidebarWidget::schemaActionRequested, this, &MainWindow::handle_schema_action);
     connect(tree, &QTreeView::expanded, this, [this](const QModelIndex& index) {
         auto* item = connection_model_->itemFromIndex(index);

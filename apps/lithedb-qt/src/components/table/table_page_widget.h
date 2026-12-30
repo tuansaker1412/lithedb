@@ -4,8 +4,6 @@
 
 #include <QWidget>
 
-class QLabel;
-class QTabWidget;
 class TableDataWidget;
 class TableStructureWidget;
 
@@ -27,7 +25,6 @@ public:
     int begin_load();
     int current_load() const;
 
-    QLabel* detail_label() const;
     TableDataWidget* data_widget() const;
     TableStructureWidget* structure_widget() const;
 
@@ -35,7 +32,6 @@ private:
     lith_models::TableTarget target_;
     quint64 current_page_ = 0;
     int load_ = 0;
-    QLabel* detail_label_ = nullptr;
     TableDataWidget* data_widget_ = nullptr;
     TableStructureWidget* structure_widget_ = nullptr;
 };

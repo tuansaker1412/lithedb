@@ -5,7 +5,6 @@
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QLineEdit>
-#include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QVBoxLayout>
@@ -13,7 +12,7 @@
 CreateDatabaseDialog::CreateDatabaseDialog(QWidget* parent)
     : QDialog(parent)
 {
-    setWindowTitle(tr("Create New Database"));
+    setWindowTitle(tr("New Database"));
     setModal(true);
     setMinimumWidth(420);
 
@@ -21,9 +20,9 @@ CreateDatabaseDialog::CreateDatabaseDialog(QWidget* parent)
     layout->setContentsMargins(18, 18, 18, 18);
     layout->setSpacing(12);
 
-    auto* titleLabel = new QLabel(tr("Create New Database"), this);
+    auto* titleLabel = new QLabel(tr("New Database"), this);
     titleLabel->setObjectName("windowTitle");
-    titleLabel->setAccessibleName(tr("Create New Database"));
+    titleLabel->setAccessibleName(tr("New Database"));
     layout->addWidget(titleLabel);
 
     info_label_ = new QLabel(this);
@@ -47,8 +46,15 @@ CreateDatabaseDialog::CreateDatabaseDialog(QWidget* parent)
 
     layout->addWidget(card);
 
+    error_label_ = new QLabel(this);
+    error_label_->setObjectName("dangerBanner");
+    error_label_->setAccessibleName(tr("Error"));
+    error_label_->setWordWrap(true);
+    error_label_->hide();
+    layout->addWidget(error_label_);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
-    buttons->button(QDialogButtonBox::Ok)->setObjectName("accentPillButton");
+    lith_ui::set_role(buttons->button(QDialogButtonBox::Ok), "primaryButton");
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Create"));
     buttons->button(QDialogButtonBox::Ok)->setAccessibleName(tr("Create database"));
     buttons->button(QDialogButtonBox::Cancel)->setAccessibleName(tr("Cancel"));
@@ -62,7 +68,7 @@ CreateDatabaseDialog::CreateDatabaseDialog(QWidget* parent)
 
 void CreateDatabaseDialog::set_connection_info(const QString& connection_name, const QString& driver)
 {
-    info_label_->setText(QString("Creating database on: %1 (%2)").arg(connection_name, driver));
+    info_label_->setText(tr("On %1 (%2)").arg(connection_name, driver));
 }
 
 QString CreateDatabaseDialog::database_name() const
@@ -70,17 +76,24 @@ QString CreateDatabaseDialog::database_name() const
     return name_edit_->text().trimmed();
 }
 
+void CreateDatabaseDialog::show_error(const QString& error)
+{
+    error_label_->setText(error);
+    error_label_->show();
+    name_edit_->setFocus();
+}
+
 void CreateDatabaseDialog::validate_and_accept()
 {
     QString name = database_name();
 
     if (name.isEmpty()) {
-        QMessageBox::warning(this, "Invalid Name", "Database name cannot be empty.");
+        show_error(tr("Enter a name for the database."));
         return;
     }
 
     if (name.contains(QRegularExpression("[\\x00]"))) {
-        QMessageBox::warning(this, "Invalid Name", "Database name contains invalid characters.");
+        show_error(tr("The name contains a character that is not allowed."));
         return;
     }
 

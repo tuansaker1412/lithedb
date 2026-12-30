@@ -15,6 +15,8 @@ namespace lith_table {
 // Cell roles for ResultTableModel (and legacy item models).
 constexpr int RoleCellIsNull = Qt::UserRole + 11;
 constexpr int RoleCellDirty = Qt::UserRole + 13;
+/// Header role: the type of the column as the database names it.
+constexpr int RoleColumnType = Qt::UserRole + 14;
 
 QString format_cell_display(const QJsonValue& cellValue);
 bool index_is_null(const QAbstractItemModel* model, int row, int column);
@@ -29,6 +31,7 @@ bool is_boolean_type(const QString& dataType);
 bool is_json_type(const QString& dataType);
 bool is_binary_type(const QString& dataType);
 bool is_text_like_type(const QString& dataType);
+bool is_numeric_type(const QString& dataType);
 
 enum class TemporalFieldKind {
     None,

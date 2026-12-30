@@ -35,13 +35,13 @@ private:
     QWidget* build_ssl_page();
     QLineEdit* add_file_field(QFormLayout* form, const QString& caption, const QString& path);
     void update_fields();
-    void show_message(const QString& message);
+    void show_message(const QString& message, const QString& tone = QString());
     bool is_sqlite() const;
     /// Returns an empty object after pointing at the field that needs attention.
     QJsonObject settings();
     void test(const QString& trustedFingerprint = QString());
     void save();
-    void set_pending(bool pending, const QString& message);
+    void set_pending(bool pending, const QString& message = QString());
 
     QJsonObject initial_;
     QJsonObject saved_;

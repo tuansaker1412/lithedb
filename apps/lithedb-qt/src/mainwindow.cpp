@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 
 #include "bridge_client.h"
+#include "components/query/query_editor_tab_widget.h"
 #include "mainwindow/mainwindow_shared.h"
 
 #include <QCloseEvent>
@@ -9,11 +10,7 @@
 #include <QProgressBar>
 #include <QSettings>
 #include <QSplitter>
-#include <QStackedWidget>
 #include <QStatusBar>
-#include <QTabBar>
-#include <QTabWidget>
-#include <QToolBar>
 
 using namespace lith_mainwindow;
 
@@ -22,23 +19,12 @@ MainWindow::MainWindow(QWidget* parent)
 {
     setWindowTitle("LitheDB");
     resize(1200, 800);
-    setMinimumSize(720, 480);
-    setStyleSheet(
-        "#tableSortSection {"
-        "  border: 1px solid palette(mid);"
-        "  border-radius: 10px;"
-        "  background: palette(alternate-base);"
-        "}"
-        "#tableSortColumnInput {"
-        "  padding: 6px 8px;"
-        "}"
-    );
+    setMinimumSize(900, 540);
 
-    build_toolbar();
+    build_menus();
     build_central_layout();
     seed_sidebar();
-    seed_query_tabs();
-    seed_data_tabs();
+    seed_tabs();
 
     top_left_corner_hint_ = lith_mainwindow::make_corner_hint(this, "topLeftCornerHint");
     top_right_corner_hint_ = lith_mainwindow::make_corner_hint(this, "topRightCornerHint");
@@ -50,7 +36,7 @@ MainWindow::MainWindow(QWidget* parent)
     bottom_left_corner_hint_->setGeometry(6, height() - cornerHintSize - 6, cornerHintSize, cornerHintSize);
     bottom_right_corner_hint_->setGeometry(width() - cornerHintSize - 6, height() - cornerHintSize - 6, cornerHintSize, cornerHintSize);
 
-    status_label_ = new QLabel("Ready");
+    status_label_ = new QLabel(tr("Ready"));
     statusBar()->addWidget(status_label_, 1);
     
     status_progress_ = new QProgressBar();
@@ -64,7 +50,6 @@ MainWindow::MainWindow(QWidget* parent)
     if (centralWidget()) {
         install_resize_tracking(centralWidget());
     }
-    install_resize_tracking(toolbar_);
     install_resize_tracking(menuBar());
     install_resize_tracking(statusBar());
     install_splitter_resize_cursors();
@@ -72,18 +57,12 @@ MainWindow::MainWindow(QWidget* parent)
     load_connections();
     restore_workspace();
 
-    connect(data_tabs_, &QTabWidget::tabCloseRequested, this, &MainWindow::close_data_tab);
-    data_tabs_->tabBar()->installEventFilter(this);
-
     QSettings settings;
     if (settings.contains("window/geometry")) {
         restoreGeometry(settings.value("window/geometry").toByteArray());
     }
     if (settings.contains("window/mainSplitter")) {
         main_splitter_->restoreState(settings.value("window/mainSplitter").toByteArray());
-    }
-    if (settings.contains("window/queryResultSplitter")) {
-        query_result_splitter_->restoreState(settings.value("window/queryResultSplitter").toByteArray());
     }
 }
 
@@ -98,6 +77,8 @@ void MainWindow::closeEvent(QCloseEvent* event)
     QSettings settings;
     settings.setValue("window/geometry", saveGeometry());
     settings.setValue("window/mainSplitter", main_splitter_->saveState());
-    settings.setValue("window/queryResultSplitter", query_result_splitter_->saveState());
+    if (last_query_tab_) {
+        settings.setValue(ResultSplitterSetting, last_query_tab_->splitter()->saveState());
+    }
     QMainWindow::closeEvent(event);
 }

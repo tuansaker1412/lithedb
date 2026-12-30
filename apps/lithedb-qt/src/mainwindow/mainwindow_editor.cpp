@@ -20,8 +20,6 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSaveFile>
-#include <QSettings>
-#include <QSplitter>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QStringDecoder>
@@ -74,7 +72,7 @@ SqlFile read_sql_file(const QString& path)
 
 void MainWindow::build_query_menu()
 {
-    auto* menu = menuBar()->addMenu("&Query");
+    auto* menu = menuBar()->addMenu(tr("&Query"));
     const auto add = [this, menu](const QString& text, const QKeySequence& shortcut, auto&& handler) {
         auto* action = menu->addAction(text);
         action->setShortcut(shortcut);
@@ -85,25 +83,25 @@ void MainWindow::build_query_menu()
             }
         });
     };
-    add("Run", QKeySequence(Qt::CTRL | Qt::Key_Return), [this](auto* tab) { run_query(tab, RunMode::Current); });
-    add("Run Script", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Return), [this](auto* tab) { run_query(tab, RunMode::Script); });
-    add("Stop", QKeySequence(Qt::CTRL | Qt::Key_Period), [this](auto* tab) { stop_query_for_page(tab); });
+    add(tr("Run"), QKeySequence(Qt::CTRL | Qt::Key_Return), [this](auto* tab) { run_query(tab, RunMode::Current); });
+    add(tr("Run Script"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Return), [this](auto* tab) { run_query(tab, RunMode::Script); });
+    add(tr("Stop"), QKeySequence(Qt::CTRL | Qt::Key_Period), [this](auto* tab) { stop_query_for_page(tab); });
     menu->addSeparator();
-    add("Commit", QKeySequence(), [this](auto* tab) { end_transaction(tab, "COMMIT"); });
-    add("Roll Back", QKeySequence(), [this](auto* tab) { end_transaction(tab, "ROLLBACK"); });
+    add(tr("Commit"), QKeySequence(), [this](auto* tab) { end_transaction(tab, "COMMIT"); });
+    add(tr("Roll Back"), QKeySequence(), [this](auto* tab) { end_transaction(tab, "ROLLBACK"); });
     menu->addSeparator();
-    add("Find and Replace...", QKeySequence(Qt::CTRL | Qt::Key_H), [](auto* tab) { tab->find_bar()->open(true); });
-    add("Find Next", QKeySequence(Qt::Key_F3), [](auto* tab) { tab->find_bar()->find_next(); });
-    add("Find Previous", QKeySequence(Qt::SHIFT | Qt::Key_F3), [](auto* tab) { tab->find_bar()->find_previous(); });
-    add("Format SQL", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), [this](auto* tab) { format_query(tab); });
+    add(tr("Find and Replace..."), QKeySequence(Qt::CTRL | Qt::Key_H), [](auto* tab) { tab->find_bar()->open(true); });
+    add(tr("Find Next"), QKeySequence(Qt::Key_F3), [](auto* tab) { tab->find_bar()->find_next(); });
+    add(tr("Find Previous"), QKeySequence(Qt::SHIFT | Qt::Key_F3), [](auto* tab) { tab->find_bar()->find_previous(); });
+    add(tr("Format SQL"), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_F), [this](auto* tab) { format_query(tab); });
     menu->addSeparator();
-    auto* open = menu->addAction("Open SQL File...");
+    auto* open = menu->addAction(tr("Open SQL File..."));
     open->setShortcut(QKeySequence::Open);
     connect(open, &QAction::triggered, this, [this]() { open_sql_file(); });
-    add("Save SQL File", QKeySequence::Save, [this](auto* tab) { save_query_tab(tab, false); });
-    add("Save SQL File As...", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this](auto* tab) { save_query_tab(tab, true); });
+    add(tr("Save SQL File"), QKeySequence::Save, [this](auto* tab) { save_query_tab(tab, false); });
+    add(tr("Save SQL File As..."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this](auto* tab) { save_query_tab(tab, true); });
     menu->addSeparator();
-    auto* history = menu->addAction("Query History...");
+    auto* history = menu->addAction(tr("Query History..."));
     history->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_H));
     connect(history, &QAction::triggered, this, [this]() { show_history_dialog(); });
 }
@@ -120,7 +118,7 @@ QString MainWindow::connection_driver(const QString& connectionId) const
 
 void MainWindow::update_query_tab_title(QueryEditorTabWidget* tab)
 {
-    const int index = query_tabs_->indexOf(tab);
+    const int index = tabs_->indexOf(tab);
     const auto path = tab->file_path();
     auto title = tab->property("baseTitle").toString();
     if (!path.isEmpty()) {
@@ -130,8 +128,8 @@ void MainWindow::update_query_tab_title(QueryEditorTabWidget* tab)
             title += " *";
         }
     }
-    query_tabs_->setTabText(index, title);
-    query_tabs_->setTabToolTip(index, path);
+    tabs_->setTabText(index, title);
+    tabs_->setTabToolTip(index, path);
 }
 
 void MainWindow::open_sql_file()
@@ -147,13 +145,13 @@ void MainWindow::open_sql_path(const QString& path)
 {
     for (const auto& state : query_tab_states_) {
         if (state.widget->file_path() == path) {
-            query_tabs_->setCurrentWidget(state.widget);
+            tabs_->setCurrentWidget(state.widget);
             return;
         }
     }
     const auto file = read_sql_file(path);
     if (!file.error.isEmpty()) {
-        QMessageBox::warning(this, tr("Open Failed"), file.error);
+        show_notice(tr("Open Failed"), file.error);
         return;
     }
     auto* tab = current_query_tab();
@@ -188,7 +186,7 @@ bool MainWindow::save_query_tab(QueryEditorTabWidget* tab, bool chooseName)
     }
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(text.toUtf8()) < 0 || !file.commit()) {
-        QMessageBox::warning(this, tr("Save Failed"), file.errorString());
+        show_notice(tr("Save Failed"), file.errorString());
         return false;
     }
     tab->set_file_path(path);
@@ -329,7 +327,7 @@ void MainWindow::restore_workspace()
     workspace_timer_->setSingleShot(true);
     workspace_timer_->setInterval(WorkspaceSaveDelay);
     connect(workspace_timer_, &QTimer::timeout, this, &MainWindow::save_workspace);
-    connect(query_tabs_, &QTabWidget::currentChanged, this, [this]() { schedule_workspace_save(); });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this]() { schedule_workspace_save(); });
 
     BridgeClient::instance()->send_command("load-workspace", {}, [this](const QJsonObject& response) {
         // Saving stays off after a failed load, so the stored tabs are not overwritten.
@@ -367,15 +365,10 @@ void MainWindow::restore_workspace()
         }
         next_query_number_ = std::max(next_query_number_, workspace.value("next_number").toInt());
         if (active) {
-            query_tabs_->setCurrentWidget(active);
+            tabs_->setCurrentWidget(active);
         }
         refresh_query_connection_dropdowns();
         refresh_query_database_dropdowns();
-        // Opening the tabs gave the splitter its default sizes.
-        const auto splitter = QSettings().value("window/queryResultSplitter").toByteArray();
-        if (active && !splitter.isEmpty()) {
-            query_result_splitter_->restoreState(splitter);
-        }
         workspace_timer_->stop();
         workspace_loaded_ = true;
     });
@@ -395,8 +388,8 @@ void MainWindow::save_workspace()
     }
     workspace_timer_->stop();
     QJsonArray tabs;
-    for (int index = 0; index < query_tabs_->count(); ++index) {
-        const auto* tab = query_tab_for_page(query_tabs_->widget(index));
+    for (int index = 0; index < tabs_->count(); ++index) {
+        const auto* tab = query_tab_for_page(tabs_->widget(index));
         if (!tab) {
             continue;
         }
@@ -411,7 +404,7 @@ void MainWindow::save_workspace()
             {"connection", selected.isEmpty() ? tab->preferred_connection() : selected},
             {"database", hasDatabase ? tab->database_combo()->currentText() : tab->preferred_database()},
             {"autocommit", tab->autocommit_check()->isChecked()},
-            {"active", index == query_tabs_->currentIndex()},
+            {"active", tab == last_query_tab_},
         });
     }
     BridgeClient::instance()->send_command(

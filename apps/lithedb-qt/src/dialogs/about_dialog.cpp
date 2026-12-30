@@ -28,33 +28,31 @@ AboutDialog::AboutDialog(QWidget* parent)
     layout->setSpacing(14);
 
     auto* heroCard = new QWidget(this);
-    heroCard->setObjectName("dialogCard");
+    heroCard->setObjectName("aboutHero");
     auto* heroLayout = new QVBoxLayout(heroCard);
     heroLayout->setContentsMargins(24, 24, 24, 24);
     heroLayout->setSpacing(10);
 
     auto* logoShell = new QLabel(this);
-    logoShell->setObjectName("aboutLogoShell");
-    logoShell->setFixedSize(104, 104);
     logoShell->setPixmap(lith_theme::app_logo_pixmap(QSize(72, 72)));
     logoShell->setAlignment(Qt::AlignCenter);
     logoShell->setAccessibleName(tr("LitheDB logo"));
     heroLayout->addWidget(logoShell, 0, Qt::AlignHCenter);
 
     auto* titleLabel = new QLabel(tr("LitheDB"), this);
-    titleLabel->setObjectName("aboutAppTitle");
+    titleLabel->setObjectName("welcomeTitle");
     titleLabel->setAlignment(Qt::AlignHCenter);
     titleLabel->setAccessibleName(tr("LitheDB application title"));
     heroLayout->addWidget(titleLabel);
 
     auto* subtitleLabel = new QLabel(tr("Cross-platform desktop database client built with Qt and Rust."), this);
-    subtitleLabel->setObjectName("aboutSubtitle");
+    subtitleLabel->setObjectName("placeholderDescription");
     subtitleLabel->setAlignment(Qt::AlignHCenter);
     subtitleLabel->setWordWrap(true);
     heroLayout->addWidget(subtitleLabel);
 
     auto* versionBadge = new QLabel(QString(tr("Version %1")).arg(version), this);
-    versionBadge->setObjectName("aboutVersionBadge");
+    versionBadge->setObjectName("dimCaption");
     versionBadge->setAlignment(Qt::AlignCenter);
     versionBadge->setAccessibleName(QString(tr("Version %1")).arg(version));
     heroLayout->addWidget(versionBadge, 0, Qt::AlignHCenter);
@@ -69,7 +67,7 @@ AboutDialog::AboutDialog(QWidget* parent)
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(14);
         auto* keyLabel = new QLabel(title, row);
-        keyLabel->setObjectName("aboutMetaLabel");
+        keyLabel->setObjectName("fieldCaption");
         keyLabel->setFixedWidth(72);
         rowLayout->addWidget(keyLabel, 0, Qt::AlignTop);
         rowLayout->addWidget(valueWidget, 1);
@@ -77,13 +75,11 @@ AboutDialog::AboutDialog(QWidget* parent)
     };
 
     auto* authorValue = new QLabel(tr("Ngoc Tuan"), card);
-    authorValue->setObjectName("aboutMetaValue");
     authorValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
     authorValue->setAccessibleName(tr("Author: Ngoc Tuan"));
     addInfoRow(tr("Author"), authorValue);
 
     auto* websiteValue = new QLabel("<a href=\"https://github.com/tuansaker1412/lithedb\">github.com/tuansaker1412/lithedb</a>", card);
-    websiteValue->setObjectName("aboutLink");
     websiteValue->setTextFormat(Qt::RichText);
     websiteValue->setTextInteractionFlags(Qt::TextBrowserInteraction);
     websiteValue->setFocusPolicy(Qt::StrongFocus);
@@ -93,7 +89,6 @@ AboutDialog::AboutDialog(QWidget* parent)
     addInfoRow(tr("Website"), websiteValue);
 
     auto* issuesValue = new QLabel("<a href=\"https://github.com/tuansaker1412/lithedb/issues\">github.com/tuansaker1412/lithedb/issues</a>", card);
-    issuesValue->setObjectName("aboutLink");
     issuesValue->setTextFormat(Qt::RichText);
     issuesValue->setTextInteractionFlags(Qt::TextBrowserInteraction);
     issuesValue->setFocusPolicy(Qt::StrongFocus);

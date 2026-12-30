@@ -2,6 +2,7 @@
 
 #include "../components/query/sql_editor.h"
 #include "../components/query/sql_syntax_highlighter.h"
+#include "../ui_helpers.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -9,7 +10,6 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
-#include <QStyle>
 #include <QVBoxLayout>
 
 SqlPreviewDialog::SqlPreviewDialog(const QString& title, const QString& caption, QWidget* parent)
@@ -46,7 +46,7 @@ SqlPreviewDialog::SqlPreviewDialog(const QString& title, const QString& caption,
     warning_label_ = banner(tr("Warning"));
 
     editor_ = new SqlEditor(this);
-    editor_->setObjectName("sqlEditor");
+    editor_->setObjectName("sqlPreview");
     editor_->setReadOnly(true);
     editor_->setAccessibleName(tr("SQL statements"));
     new SqlSyntaxHighlighter(editor_->document());
@@ -56,14 +56,11 @@ SqlPreviewDialog::SqlPreviewDialog(const QString& title, const QString& caption,
     auto* actions = new QHBoxLayout;
     actions->setSpacing(8);
     auto* copy = new QPushButton(tr("Copy"), this);
-    copy->setObjectName("pillButton");
     copy->setAccessibleName(tr("Copy SQL"));
     edit_button_ = new QPushButton(tr("Open in SQL Editor"), this);
-    edit_button_->setObjectName("pillButton");
     status_label_ = new QLabel(this);
     status_label_->setObjectName("dimCaption");
     close_button_ = new QPushButton(tr("Close"), this);
-    close_button_->setObjectName("pillButton");
     run_button_ = new QPushButton(this);
     run_button_->hide();
     for (auto* button : {copy, edit_button_, close_button_, run_button_}) {
@@ -102,9 +99,7 @@ QStringList SqlPreviewDialog::statements() const { return statements_; }
 void SqlPreviewDialog::make_runnable(const QString& runText, bool destructive)
 {
     run_button_->setText(runText);
-    run_button_->setObjectName(destructive ? "dangerButton" : "accentPillButton");
-    run_button_->style()->unpolish(run_button_);
-    run_button_->style()->polish(run_button_);
+    lith_ui::set_role(run_button_, destructive ? "dangerButton" : "primaryButton");
     run_button_->show();
     close_button_->setText(tr("Cancel"));
 }

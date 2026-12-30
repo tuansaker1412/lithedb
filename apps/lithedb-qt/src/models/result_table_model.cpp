@@ -45,6 +45,9 @@ QVariant ResultTableModel::data(const QModelIndex& index, int role) const
             return {};
         }
         return tr("Original: %1").arg(cell.originalIsNull ? QStringLiteral("NULL") : cell.originalText);
+    case Qt::TextAlignmentRole:
+        return QVariant::fromValue(
+            Qt::Alignment(traits_.value(index.column()).number ? Qt::AlignRight : Qt::AlignLeft) | Qt::AlignVCenter);
     case lith_table::RoleCellIsNull:
         return cell.isNull || cell.unset;
     case lith_table::RoleCellDirty:
@@ -88,6 +91,9 @@ void ResultTableModel::setCell(int row, int column, const QString& text, bool is
 
 QVariant ResultTableModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
+    if (role == lith_table::RoleColumnType && orientation == Qt::Horizontal) {
+        return traits_.value(section).type;
+    }
     if (role != Qt::DisplayRole) {
         return {};
     }
@@ -239,6 +245,13 @@ bool ResultTableModel::cellIsUnset(int row, int column) const
 void ResultTableModel::setColumnTraits(const QVector<ColumnTraits>& traits)
 {
     traits_ = traits;
+    if (!headers_.isEmpty()) {
+        emit headerDataChanged(Qt::Horizontal, 0, static_cast<int>(headers_.size()) - 1);
+    }
+    if (!rows_.isEmpty() && !headers_.isEmpty()) {
+        emit dataChanged(
+            index(0, 0), index(rowCount() - 1, columnCount() - 1), {Qt::TextAlignmentRole});
+    }
 }
 
 ResultTableModel::RowState ResultTableModel::rowState(int row) const

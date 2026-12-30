@@ -1,10 +1,10 @@
 #pragma once
 
-#include <QIcon>
-#include <QString>
-#include <QStyle>
+#include "icons.h"
 
-class QDialog;
+#include <QString>
+
+class QHBoxLayout;
 class QLabel;
 class QPushButton;
 class QToolButton;
@@ -13,37 +13,21 @@ class QWidget;
 
 namespace lith_ui {
 
-QIcon themed_icon(const QString& name, QStyle::StandardPixmap fallback);
+/// A horizontal bar of a page. `role` picks its look in the stylesheet: toolRow, footerRow or changesRow.
+QWidget* make_row(const QString& role, QHBoxLayout*& layout, QWidget* parent = nullptr);
+/// A button that shows only its icon. The name is its tooltip and what screen readers say.
+QToolButton* make_icon_button(const QString& icon, const QString& name, QWidget* parent = nullptr);
+QPushButton* make_button(const QString& text, const QString& icon = QString(), QWidget* parent = nullptr);
+/// A button without a frame, for less important actions.
+QPushButton* make_flat_button(const QString& text, const QString& icon = QString(), QWidget* parent = nullptr);
+/// The main action of a page or dialog. There is only one of them at a time.
+QPushButton* make_primary_button(const QString& text, const QString& icon = QString(), QWidget* parent = nullptr);
+/// Gives a widget another look from the stylesheet, also after it was shown.
+void set_role(QWidget* widget, const QString& role);
+
+QLabel* make_read_only_chip(QWidget* parent = nullptr);
 QWidget* create_dialog_card(QWidget* parent, QVBoxLayout*& cardLayout);
 QWidget* make_loading_state(const QString& title, const QString& description);
-QWidget* make_empty_state(
-    const QString& title,
-    const QString& description,
-    const QString& iconName,
-    QStyle::StandardPixmap fallback
-);
-QToolButton* make_flat_icon_button(
-    const QString& iconName,
-    QStyle::StandardPixmap fallback,
-    const QString& tooltip,
-    const QString& text = QString()
-);
-QToolButton* make_segmented_icon_button(
-    const QString& iconName,
-    QStyle::StandardPixmap fallback,
-    const QString& tooltip
-);
-QPushButton* make_pill_button(
-    const QString& text,
-    const QString& iconName,
-    QStyle::StandardPixmap fallback,
-    const QString& objectName,
-    const QString& tooltip
-);
-QWidget* make_sidebar_header(const QString& title);
-QWidget* make_panel_button_row();
-QWidget* make_link_row();
-QWidget* make_toolbar_separator();
-QWidget* make_placeholder_page(const QString& title, const QString& description);
+QWidget* make_empty_state(const QString& title, const QString& description, const QString& icon = QString());
 
 } // namespace lith_ui

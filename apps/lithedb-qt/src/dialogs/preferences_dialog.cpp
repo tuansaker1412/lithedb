@@ -50,14 +50,14 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     auto* card = lith_ui::create_dialog_card(appearanceGroup, cardLayout);
     cardLayout->setSpacing(12);
 
-    follow_system_ = new QRadioButton(tr("Follow system theme"), this);
-    follow_system_->setAccessibleName(tr("Follow system theme"));
+    follow_system_ = new QRadioButton(tr("Follow the system"), this);
+    follow_system_->setAccessibleName(tr("Follow the system"));
     follow_system_->setWhatsThis(tr("LitheDB will automatically match your operating system's appearance setting."));
-    force_light_ = new QRadioButton(tr("Force light mode"), this);
-    force_light_->setAccessibleName(tr("Force light mode"));
+    force_light_ = new QRadioButton(tr("Light"), this);
+    force_light_->setAccessibleName(tr("Light"));
     force_light_->setWhatsThis(tr("Always use the light theme regardless of system settings."));
-    force_dark_ = new QRadioButton(tr("Force dark mode"), this);
-    force_dark_->setAccessibleName(tr("Force dark mode"));
+    force_dark_ = new QRadioButton(tr("Dark"), this);
+    force_dark_->setAccessibleName(tr("Dark"));
     force_dark_->setWhatsThis(tr("Always use the dark theme regardless of system settings."));
 
     const auto currentMode = lith_theme::current_theme_mode();

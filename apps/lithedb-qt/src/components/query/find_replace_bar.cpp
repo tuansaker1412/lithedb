@@ -14,7 +14,7 @@ FindReplaceBar::FindReplaceBar(QPlainTextEdit* editor, QWidget* parent)
     : QWidget(parent)
     , editor_(editor)
 {
-    setObjectName("panelToolbar");
+    setObjectName("toolRow");
     setAttribute(Qt::WA_StyledBackground);
     setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto* layout = new QVBoxLayout(this);
@@ -23,7 +23,6 @@ FindReplaceBar::FindReplaceBar(QPlainTextEdit* editor, QWidget* parent)
 
     const auto make_button = [this](const QString& text, const QString& name) {
         auto* button = new QPushButton(text, this);
-        button->setObjectName("toolButton");
         button->setAccessibleName(name);
         button->setAutoDefault(false);
         return button;

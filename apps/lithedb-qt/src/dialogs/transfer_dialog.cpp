@@ -43,7 +43,6 @@ TransferDialog::TransferDialog(
     path_edit_ = new QLineEdit(body_);
     path_edit_->setAccessibleName(tr("File"));
     auto* browse = new QPushButton(tr("Browse..."), body_);
-    browse->setObjectName("pillButton");
     browse->setAutoDefault(false);
     fileRow->addWidget(path_edit_, 1);
     fileRow->addWidget(browse);
@@ -62,10 +61,9 @@ TransferDialog::TransferDialog(
     status_label_ = new QLabel(this);
     status_label_->setObjectName("dimCaption");
     close_button_ = new QPushButton(tr("Cancel"), this);
-    close_button_->setObjectName("pillButton");
     close_button_->setAutoDefault(false);
     start_button_ = new QPushButton(startText, this);
-    start_button_->setObjectName("accentPillButton");
+    start_button_->setObjectName("primaryButton");
     start_button_->setDefault(true);
     actions->addWidget(status_label_, 1);
     actions->addWidget(close_button_);

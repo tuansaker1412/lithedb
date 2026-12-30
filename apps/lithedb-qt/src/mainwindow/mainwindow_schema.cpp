@@ -15,6 +15,7 @@
 #include "mainwindow_shared.h"
 
 #include <QCheckBox>
+#include <QFont>
 #include <QComboBox>
 #include <QInputDialog>
 #include <QJsonArray>
@@ -24,7 +25,6 @@
 #include <QMessageBox>
 #include <QPersistentModelIndex>
 #include <QPointer>
-#include <QStackedWidget>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QTabWidget>
@@ -149,7 +149,7 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
 {
     auto* connectionItem = connection_item(connectionId);
     if (!connectionItem) {
-        status_label_->setText("Connection not found");
+        status_label_->setText(tr("Connection not found"));
         return;
     }
     remember_open_branches(connectionItem);
@@ -157,7 +157,7 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
     invalidate_completions(connectionId);
     start_connection_loading_animation(connectionId);
     refresh_connection_buttons();
-    status_label_->setText(QString("Loading schema for %1... (Cancel to abort)").arg(connectionItem->data(RoleBaseName).toString()));
+    status_label_->setText(tr("Loading schema for %1... (Cancel to abort)").arg(connectionItem->data(RoleBaseName).toString()));
 
     BridgeClient::instance()->send_command("list-databases", {connectionId},
         [this, connectionId](const QJsonObject& response) {
@@ -176,10 +176,10 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
                 lith_mainwindow::apply_connection_status_icon(connectionItem, false);
                 const auto err = response.value("error").toString();
                 if (err.contains("cancelled", Qt::CaseInsensitive) || err.contains("exited", Qt::CaseInsensitive)) {
-                    status_label_->setText("Connection cancelled");
+                    status_label_->setText(tr("Connection cancelled"));
                 } else {
-                    status_label_->setText("Connect failed");
-                    QMessageBox::warning(this, "Connect Failed", err);
+                    status_label_->setText(tr("Connect failed"));
+                    show_notice(tr("Connect Failed"), err);
                 }
                 refresh_query_database_dropdowns();
                 refresh_connection_buttons();
@@ -191,7 +191,6 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
             QList<QStandardItem*> databases;
             for (const auto& value : response.value("data").toArray()) {
                 auto* item = make_node(connectionItem, "database", value.toString());
-                item->setIcon(lith_mainwindow::database_item_icon());
                 item->setData(value.toString(), RoleDatabase);
                 item->appendRow(placeholder(tr("Loading...")));
                 databases.append(item);
@@ -201,8 +200,8 @@ void MainWindow::load_schema_for_connection(const QString& connectionId)
             current_connection_driver_ = connectionItem->data(RoleDriver).toString();
             sidebar_->tree_view()->expand(connectionItem->index());
             sidebar_->set_view_mode(ConnectionSidebarWidget::ViewMode::Content);
-            setWindowTitle(QString("LitheDB - %1").arg(name));
-            status_label_->setText(QString("Connected to %1").arg(name));
+            setWindowTitle(tr("LitheDB - %1").arg(name));
+            status_label_->setText(tr("Connected to %1").arg(name));
             refresh_query_database_dropdowns();
             refresh_connection_buttons();
         });
@@ -264,12 +263,17 @@ void MainWindow::load_branch(QStandardItem* item)
         for (const auto& group : groups_of(driver)) {
             auto* node = make_node(item, "group", tr(group.label));
             node->setData(QString(group.name), RoleGroup);
-            node->setIcon(lith_mainwindow::group_item_icon());
+            auto font = node->font();
+            font.setWeight(QFont::DemiBold);
+            node->setFont(font);
             node->appendRow(placeholder(tr("Loading...")));
             groups.append(node);
         }
         set_branch_children(item, groups);
+        // Tables and views.
+        const QPersistentModelIndex views(groups.at(1)->index());
         tree->expand(groups.first()->index());
+        tree->expand(views);
         return;
     }
 
@@ -319,7 +323,6 @@ void MainWindow::show_schemas(QStandardItem* database, const QJsonArray& data)
         const auto schema = value.toObject();
         auto* item = make_node(database, "schema", schema.value("name").toString());
         item->setData(item->text(), RoleSchema);
-        item->setIcon(lith_mainwindow::group_item_icon());
         item->appendRow(placeholder(tr("Loading...")));
         schemas.append(item);
         if (!schema.value("system").toBool()) {
@@ -347,7 +350,7 @@ void MainWindow::show_objects(QStandardItem* group, const QJsonArray& data)
         }
         const bool hasRows = kind.endsWith("table") || kind.endsWith("view");
         auto* item = make_node(group, hasRows ? "table" : "object", label);
-        item->setIcon(hasRows ? lith_mainwindow::table_item_icon() : lith_mainwindow::object_item_icon());
+        item->setIcon(lith_mainwindow::object_item_icon(kind));
         item->setData(object, RoleObject);
         item->setToolTip(QString(label) + "\n" + QString(kind).replace('_', ' '));
         objects.append(item);
@@ -455,7 +458,7 @@ void MainWindow::show_object_ddl(const TableTarget& target, const QJsonObject& o
         [this, target, object, name](const QJsonObject& response) {
             if (response.contains("error")) {
                 status_label_->setText(tr("Could not load the definition"));
-                QMessageBox::warning(this, tr("View DDL Failed"), response.value("error").toString());
+                show_notice(tr("View DDL Failed"), response.value("error").toString());
                 return;
             }
             status_label_->setText(tr("Definition of %1").arg(name));
@@ -537,7 +540,7 @@ void MainWindow::review_change(const TableTarget& target, const QJsonObject& cha
                 if (page) {
                     page->show_error(error);
                 } else {
-                    QMessageBox::warning(this, tr("Cannot Make This Change"), error);
+                    show_notice(tr("Cannot Make This Change"), error);
                 }
                 return;
             }
@@ -664,13 +667,10 @@ void MainWindow::finish_change(const TableTarget& target, const QJsonObject& cha
         return;
     }
     if (action == "drop_table" || action == "rename_table") {
-        data_tabs_->removeTab(data_tabs_->indexOf(page));
+        tabs_->removeTab(tabs_->indexOf(page));
         page->deleteLater();
-        if (data_tabs_->count() == 0) {
-            data_stack_->setCurrentIndex(0);
-        } else {
-            sync_current_table_page();
-        }
+        update_workspace();
+        sync_current_table_page();
         if (action == "rename_table") {
             auto renamed = target;
             renamed.table = change.value("new_name").toString();

@@ -1,12 +1,12 @@
 #include "drop_database_dialog.h"
 
+#include "../ui_helpers.h"
+
 #include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QLabel>
 #include <QPushButton>
 #include <QVBoxLayout>
-#include <QHBoxLayout>
-#include <QFont>
 
 DropDatabaseDialog::DropDatabaseDialog(QWidget* parent)
     : QDialog(parent)
@@ -19,10 +19,10 @@ DropDatabaseDialog::DropDatabaseDialog(QWidget* parent)
     layout->setContentsMargins(18, 18, 18, 18);
     layout->setSpacing(12);
 
-    warning_label_ = new QLabel(
-        "\u26A0 This action is irreversible. All tables and data in this "
-        "database will be permanently deleted.", this
-    );
+    auto* titleLabel = new QLabel(tr("Drop Database"), this);
+    titleLabel->setObjectName("windowTitle");
+    layout->addWidget(titleLabel);
+    warning_label_ = new QLabel(tr("This permanently deletes the database with all of its tables and rows."), this);
     warning_label_->setWordWrap(true);
     warning_label_->setObjectName("dangerBanner");
     warning_label_->setAccessibleName(tr("Warning: destructive action"));
@@ -30,7 +30,7 @@ DropDatabaseDialog::DropDatabaseDialog(QWidget* parent)
 
     info_label_ = new QLabel(this);
     info_label_->setWordWrap(true);
-    info_label_->setTextFormat(Qt::RichText);
+    info_label_->setTextFormat(Qt::PlainText);
     layout->addWidget(info_label_);
 
     confirm_label_ = new QLabel(tr("Type the database name to confirm:"), this);
@@ -43,9 +43,9 @@ DropDatabaseDialog::DropDatabaseDialog(QWidget* parent)
     layout->addWidget(confirm_edit_);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
-    drop_button_ = buttons->addButton(tr("Drop Database"), QDialogButtonBox::DestructiveRole);
+    drop_button_ = buttons->addButton(tr("Drop Database"), QDialogButtonBox::AcceptRole);
     drop_button_->setEnabled(false);
-    drop_button_->setObjectName("dangerButton");
+    lith_ui::set_role(drop_button_, "dangerButton");
     drop_button_->setAccessibleName(tr("Drop database permanently"));
     connect(drop_button_, &QPushButton::clicked, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -64,7 +64,7 @@ void DropDatabaseDialog::set_database_info(
 {
     expected_name_ = database_name;
     info_label_->setText(
-        QString("Dropping: <b>%1</b> on %2 (%3)")
+        tr("Database \"%1\" on %2 (%3)")
             .arg(database_name, connection_name, driver)
     );
 }
