@@ -18,26 +18,17 @@ RowState state_of(const QModelIndex& index)
 
 QColor background_for(RowState state, bool dirty)
 {
-    const bool dark = lith_theme::is_dark_mode();
     switch (state) {
     case RowState::Added:
-        return dark ? QColor("#22382a") : QColor("#e0f2e4");
+        return lith_theme::token_color("ROW_ADDED");
     case RowState::Deleted:
-        return dark ? QColor("#4a2424") : QColor("#fbe0de");
+        return lith_theme::token_color("ROW_DELETED");
     case RowState::Edited:
-        if (dirty) {
-            return dark ? QColor("#5a3d2a") : QColor("#f0d9b8");
-        }
-        return dark ? QColor("#3a2a1c") : QColor("#fbeee0");
+        return lith_theme::token_color(dirty ? "CELL_EDITED" : "ROW_EDITED");
     case RowState::Unchanged:
         break;
     }
     return {};
-}
-
-QColor muted_text_color()
-{
-    return lith_theme::is_dark_mode() ? QColor("#a89888") : QColor("#7a6b5c");
 }
 
 } // namespace
@@ -47,7 +38,7 @@ void InlineEditDelegate::initStyleOption(QStyleOptionViewItem* option, const QMo
     QStyledItemDelegate::initStyleOption(option, index);
     if (index.data(lith_table::RoleCellIsNull).toBool()) {
         option->font.setItalic(true);
-        option->palette.setColor(QPalette::Text, muted_text_color());
+        option->palette.setColor(QPalette::Text, lith_theme::token_color("TEXT_MUTED"));
     }
     if (state_of(index) == RowState::Deleted) {
         option->font.setStrikeOut(true);

@@ -2,11 +2,13 @@
 
 #include "../components/query/query_editor_tab_widget.h"
 #include "../components/query/query_result_widget.h"
+#include "../components/query/query_results_pane.h"
 #include "../components/query/script_log_widget.h"
 #include "../components/query/sql_editor.h"
 #include "../components/table/table_data_widget.h"
 #include "../components/table/table_page_widget.h"
 #include "mainwindow_shared.h"
+#include "../models/preferences.h"
 #include "../models/query_tab_state.h"
 #include "../table_model_utils.h"
 
@@ -18,7 +20,6 @@
 #include <QClipboard>
 #include <QComboBox>
 #include <QCompleter>
-#include <QCryptographicHash>
 #include <QFile>
 #include <QFileDialog>
 #include <QGuiApplication>
@@ -31,8 +32,8 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QSplitter>
-#include <QStackedWidget>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QTabBar>
@@ -47,7 +48,7 @@ namespace {
 
 QString row_count_text(qint64 count)
 {
-    return count == 1 ? QStringLiteral("1 row") : QStringLiteral("%1 rows").arg(count);
+    return count == 1 ? QObject::tr("1 row") : QObject::tr("%1 rows").arg(count);
 }
 
 QString duration_text(qint64 milliseconds)
@@ -77,17 +78,26 @@ struct StatementRun {
 QueryEditorTabWidget* MainWindow::create_query_tab(const QString& title)
 {
     const int number = next_query_number_++;
-    const auto resolvedTitle = title.isEmpty() ? QString("Query %1").arg(number) : title;
+    const auto resolvedTitle = title.isEmpty() ? tr("Query %1").arg(number) : title;
 
-    auto* page = new QueryEditorTabWidget(query_tabs_);
+    auto* page = new QueryEditorTabWidget(tabs_);
     page->setProperty("baseTitle", resolvedTitle);
     query_tab_states_.push_back({QString("query-tab-%1").arg(number), page});
-    query_tabs_->addTab(page, resolvedTitle);
-    query_tabs_->setCurrentWidget(page);
+    tabs_->addTab(page, resolvedTitle);
+    tabs_->setCurrentWidget(page);
+
+    const auto splitter = QSettings().value(ResultSplitterSetting).toByteArray();
+    if (!splitter.isEmpty()) {
+        page->splitter()->restoreState(splitter);
+    }
+    connect(page->splitter(), &QSplitter::splitterMoved, this, [page]() {
+        QSettings().setValue(ResultSplitterSetting, page->splitter()->saveState());
+    });
 
     connect(page->run_button(), &QPushButton::clicked, this, [this, page]() { run_query(page, RunMode::Current); });
     connect(page->run_script_button(), &QPushButton::clicked, this, [this, page]() { run_query(page, RunMode::Script); });
     connect(page->stop_button(), &QPushButton::clicked, this, [this, page]() { stop_query_for_page(page); });
+    connect(page->format_button(), &QPushButton::clicked, this, [this, page]() { format_query(page); });
     connect(page->commit_button(), &QPushButton::clicked, this, [this, page]() { end_transaction(page, "COMMIT"); });
     connect(page->rollback_button(), &QPushButton::clicked, this, [this, page]() { end_transaction(page, "ROLLBACK"); });
     connect(page->autocommit_check(), &QCheckBox::clicked, this, [this, page](bool enabled) { toggle_autocommit(page, enabled); });
@@ -111,35 +121,16 @@ QueryEditorTabWidget* MainWindow::create_query_tab(const QString& title)
         update_query_tab_title(page);
     });
 
-    update_query_editor_visibility();
+    update_workspace();
     refresh_query_connection_dropdowns();
     refresh_query_database_dropdowns();
     page->editor()->setFocus();
     return page;
 }
 
-void MainWindow::close_active_query_tab()
-{
-    remove_query_tab_page(query_tabs_->currentWidget());
-}
-
-void MainWindow::update_query_editor_visibility()
-{
-    const bool hasTabs = query_tabs_->count() > 0;
-    const bool changed = query_stack_ && query_stack_->isVisibleTo(query_result_splitter_) != hasTabs;
-    if (query_stack_) {
-        query_stack_->setCurrentIndex(hasTabs ? 1 : 0);
-        query_stack_->setVisible(hasTabs);
-    }
-
-    if (query_result_splitter_ && changed) {
-        query_result_splitter_->setSizes(hasTabs ? QList<int>{360, 440} : QList<int>{180, 620});
-    }
-}
-
 QueryEditorTabWidget* MainWindow::current_query_tab()
 {
-    return query_tab_for_page(query_tabs_->currentWidget());
+    return query_tab_for_page(tabs_->currentWidget());
 }
 
 QueryEditorTabWidget* MainWindow::query_tab_for_page(QWidget* page)
@@ -162,7 +153,7 @@ void MainWindow::remove_query_tab_page(QWidget* page)
         if (queryTab->has_open_transaction()) {
             reasons.append(tr("Its open transaction will be rolled back."));
         }
-        if (unsaved) {
+        if (unsaved && preferences::confirm_close_tabs()) {
             reasons.append(tr("It contains SQL that is not saved to a file."));
         }
         if (!reasons.isEmpty()) {
@@ -188,23 +179,13 @@ void MainWindow::remove_query_tab_page(QWidget* page)
     if (it != query_tab_states_.end()) {
         query_tab_states_.erase(it);
     }
-    const int index = query_tabs_->indexOf(page);
+    const int index = tabs_->indexOf(page);
     if (index >= 0) {
-        query_tabs_->removeTab(index);
+        tabs_->removeTab(index);
     }
     page->deleteLater();
-    update_query_editor_visibility();
+    update_workspace();
     schedule_workspace_save();
-}
-
-void MainWindow::reorder_query_tabs(int from, int to)
-{
-    if (from < 0 || to < 0 || from >= static_cast<int>(query_tab_states_.size()) || to >= static_cast<int>(query_tab_states_.size()) || from == to) {
-        return;
-    }
-    auto state = query_tab_states_[from];
-    query_tab_states_.erase(query_tab_states_.begin() + from);
-    query_tab_states_.insert(query_tab_states_.begin() + to, state);
 }
 
 void MainWindow::run_query(QWidget* page, RunMode mode)
@@ -231,19 +212,19 @@ void MainWindow::run_query(QWidget* page, RunMode mode)
         ? cursor.selectedText().replace(QChar::ParagraphSeparator, '\n').replace(QChar::LineSeparator, '\n')
         : tab->editor()->toPlainText();
     if (sql.trimmed().isEmpty()) {
-        report("Write a query to run");
+        report(tr("Write a query to run"));
         return;
     }
     if (run->connection_id.isEmpty()) {
-        report("Pick a connection first");
+        report(tr("Pick a connection first"));
         return;
     }
     if (!connected_connection_ids_.contains(run->connection_id)) {
-        report("Connect the selected connection first");
+        report(tr("Connect the selected connection first"));
         return;
     }
     if (!tab->database_combo()->property("hasDatabases").toBool() || run->database.isEmpty()) {
-        report("Pick a database first");
+        report(tr("Pick a database first"));
         return;
     }
 
@@ -251,7 +232,7 @@ void MainWindow::run_query(QWidget* page, RunMode mode)
         status_progress_->show();
     }
     tab->set_running(true);
-    report("Running...");
+    report(tr("Running..."));
     const bool atCursor = mode == RunMode::Current && !selection;
     const QJsonValue position = atCursor ? QJsonValue(cursor.position()) : QJsonValue();
     BridgeClient::instance()->send_command(
@@ -264,49 +245,24 @@ void MainWindow::run_query(QWidget* page, RunMode mode)
                 finish_statement_run(run, response.value("error").toString("No SQL statement to run"));
                 return;
             }
-            if (run->statements.size() > 1) {
-                const auto key = QString("script:%1").arg(run->session_id);
-                ScriptLogWidget* log = nullptr;
-                for (int i = 0; i < data_tabs_->count() && !log; ++i) {
-                    auto* widget = qobject_cast<ScriptLogWidget*>(data_tabs_->widget(i));
-                    log = widget && widget->property("tabKey").toString() == key ? widget : nullptr;
-                }
-                if (!log) {
-                    log = new ScriptLogWidget;
-                    log->setProperty("tabKey", key);
-                    log->setProperty("tabKind", "query");
-                    connect(log, &ScriptLogWidget::resultRequested, this, [this](QWidget* resultPage) {
-                        data_tabs_->setCurrentWidget(resultPage);
-                    });
-                    install_resize_tracking(log);
-                    data_tabs_->addTab(log, tr("Script"));
-                }
-                log->setProperty("connectionId", run->connection_id);
-                show_connection_colors();
+            if (run->tab) {
+                run->tab->results()->clear();
+            }
+            if (run->tab && run->statements.size() > 1) {
+                auto* log = new ScriptLogWidget;
+                connect(log, &ScriptLogWidget::resultRequested, run->tab->results(), &QueryResultsPane::set_current);
+                install_resize_tracking(log);
+                run->tab->results()->add_page(log, tr("Script"));
                 log->start(static_cast<int>(run->statements.size()));
                 run->log = log;
-                data_tabs_->setCurrentWidget(log);
-                data_stack_->setCurrentIndex(1);
             }
             run_next_statement(run);
         });
 }
 
-QueryResultWidget* MainWindow::query_result_page(const StatementRun& run, const QString& sql)
+QueryResultWidget* MainWindow::query_result_page(const StatementRun& run, const QString& title)
 {
-    const auto key = QString("query:%1:%2:%3:%4")
-        .arg(run.session_id, run.connection_id, run.database,
-            QString::fromUtf8(QCryptographicHash::hash(sql.toUtf8(), QCryptographicHash::Sha1).toHex()));
-    for (int i = 0; i < data_tabs_->count(); ++i) {
-        auto* widget = qobject_cast<QueryResultWidget*>(data_tabs_->widget(i));
-        if (widget && widget->property("tabKey").toString() == key) {
-            return widget;
-        }
-    }
     auto* resultPage = new QueryResultWidget;
-    resultPage->setProperty("tabKey", key);
-    resultPage->setProperty("tabKind", "query");
-    resultPage->setProperty("connectionId", run.connection_id);
     connect(resultPage, &QueryResultWidget::copyCellRequested, this, [this, resultPage]() { copy_query_result_cell(resultPage); });
     connect(resultPage, &QueryResultWidget::copyRowJsonRequested, this, [this, resultPage]() { copy_query_result_row_json(resultPage); });
     connect(resultPage, &QueryResultWidget::copyRowCsvRequested, this, [this, resultPage]() { copy_query_result_row_csv(resultPage); });
@@ -315,8 +271,7 @@ QueryResultWidget* MainWindow::query_result_page(const StatementRun& run, const 
         open_cell_value_dialog(resultPage->grid(), resultPage->model(), index, false);
     });
     install_resize_tracking(resultPage);
-    data_tabs_->addTab(resultPage, query_result_title(sql));
-    show_connection_colors();
+    run.tab->results()->add_page(resultPage, title);
     return resultPage;
 }
 
@@ -324,7 +279,7 @@ void MainWindow::run_next_statement(const std::shared_ptr<StatementRun>& run)
 {
     const int total = static_cast<int>(run->statements.size());
     if (!run->tab) {
-        finish_statement_run(run, "Query stopped");
+        finish_statement_run(run, tr("Query stopped"));
         return;
     }
     if (run->index >= total) {
@@ -342,10 +297,8 @@ void MainWindow::run_next_statement(const std::shared_ptr<StatementRun>& run)
     // Either tab may be closed while the query is still running.
     QPointer<QueryResultWidget> resultTab;
     if (!script) {
-        resultTab = query_result_page(*run, sql);
+        resultTab = query_result_page(*run, tr("Result"));
         resultTab->show_loading();
-        data_tabs_->setCurrentWidget(resultTab);
-        data_stack_->setCurrentIndex(1);
     }
 
     const QJsonArray args{
@@ -370,11 +323,11 @@ void MainWindow::run_next_statement(const std::shared_ptr<StatementRun>& run)
                 auto summary = cancelled ? tr("Query stopped") : tr("Query failed");
                 if (resultTab) {
                     resultTab->show_message(
-                        summary, cancelled ? tr("The query was stopped before it finished.") : error, summary);
+                        summary, cancelled ? tr("The query was stopped before it finished.") : error);
                 } else if (run->log) {
                     run->log->add_entry(sql, cancelled ? summary : error, true, nullptr);
                 } else if (!cancelled && run->tab) {
-                    QMessageBox::warning(this, "Query Failed", error);
+                    show_notice(tr("Query Failed"), error);
                 }
                 if (script) {
                     summary = tr("%1 at statement %2 of %3. Later statements were not run.")
@@ -399,15 +352,15 @@ void MainWindow::run_next_statement(const std::shared_ptr<StatementRun>& run)
             QPointer<QueryResultWidget> page = resultTab;
             const bool showInScript = script && returnsRows && run->tab && run->result_tabs < MaxScriptResultTabs;
             if (showInScript) {
-                page = query_result_page(*run, sql);
-                ++run->result_tabs;
+                page = query_result_page(*run, tr("Result %1").arg(++run->result_tabs));
+                page->setToolTip(sql.left(500));
             }
             if (page) {
                 page->model()->setFromQueryPayload(columns, rows, true);
                 if (returnsRows) {
-                    page->show_rows(static_cast<int>(rows.size()), summary, truncated);
+                    page->show_rows(static_cast<int>(rows.size()), truncated);
                 } else {
-                    page->show_message(tr("Statement completed"), summary, summary);
+                    page->show_message(tr("Done"), summary);
                 }
             }
             if (!script) {
@@ -432,7 +385,7 @@ void MainWindow::finish_statement_run(const std::shared_ptr<StatementRun>& run, 
     status_label_->setText(summary);
     if (run->tab) {
         run->tab->set_running(false);
-        run->tab->status_label()->setText(run->log ? tr("Script finished, see results") : summary);
+        run->tab->status_label()->setText(summary);
         run->tab->status_label()->setToolTip(summary);
     }
     if (run->log) {
@@ -447,7 +400,7 @@ void MainWindow::stop_query_for_page(QWidget* page)
         return;
     }
     tab->request_stop();
-    status_label_->setText("Stopping query...");
+    status_label_->setText(tr("Stopping query..."));
     BridgeClient::instance()->send_command("cancel-query", {tab->session_id()}, nullptr);
 }
 
@@ -474,7 +427,7 @@ void MainWindow::end_transaction(QueryEditorTabWidget* tab, const QString& comma
             page->status_label()->setText(message);
             status_label_->setText(message);
             if (failed) {
-                QMessageBox::warning(this, message, response.value("error").toString());
+                show_notice(message, response.value("error").toString());
             } else if (done) {
                 done();
             }
@@ -547,17 +500,17 @@ void MainWindow::copy_query_result_cell(QueryResultWidget* widget)
 {
     const auto index = widget ? widget->grid()->currentIndex() : QModelIndex();
     if (!index.isValid()) {
-        status_label_->setText("No cell selected");
+        status_label_->setText(tr("No cell selected"));
         return;
     }
     QGuiApplication::clipboard()->setText(index.data().toString());
-    status_label_->setText("Cell copied to clipboard");
+    status_label_->setText(tr("Cell copied to clipboard"));
 }
 
 void MainWindow::copy_query_result_row_json(QueryResultWidget* widget)
 {
     if (!widget || !widget->grid()->selectionModel() || !widget->grid()->selectionModel()->hasSelection()) {
-        status_label_->setText("No row selected");
+        status_label_->setText(tr("No row selected"));
         return;
     }
     const auto row = widget->grid()->selectionModel()->selectedRows().first().row();
@@ -568,13 +521,13 @@ void MainWindow::copy_query_result_row_json(QueryResultWidget* widget)
             widget->model()->cellIsNull(row, column) ? QJsonValue() : QJsonValue(widget->model()->cellText(row, column)));
     }
     QGuiApplication::clipboard()->setText(QJsonDocument(object).toJson(QJsonDocument::Compact));
-    status_label_->setText("Row copied as JSON");
+    status_label_->setText(tr("Row copied as JSON"));
 }
 
 void MainWindow::copy_query_result_row_csv(QueryResultWidget* widget)
 {
     if (!widget || !widget->grid()->selectionModel() || !widget->grid()->selectionModel()->hasSelection()) {
-        status_label_->setText("No row selected");
+        status_label_->setText(tr("No row selected"));
         return;
     }
     const auto row = widget->grid()->selectionModel()->selectedRows().first().row();
@@ -585,7 +538,7 @@ void MainWindow::copy_query_result_row_csv(QueryResultWidget* widget)
                 : lith_table::escape_csv_field(widget->model()->cellText(row, column)));
     }
     QGuiApplication::clipboard()->setText(values.join(","));
-    status_label_->setText("Row copied as CSV");
+    status_label_->setText(tr("Row copied as CSV"));
 }
 
 void MainWindow::export_query_result_csv(QueryResultWidget* widget)
@@ -599,7 +552,7 @@ void MainWindow::export_query_result_csv(QueryResultWidget* widget)
     }
     QFile file(path);
     if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, "Export Failed", "Could not open file for writing.");
+        show_notice(tr("Export Failed"), tr("Could not open file for writing."));
         return;
     }
     QTextStream stream(&file);
@@ -617,5 +570,5 @@ void MainWindow::export_query_result_csv(QueryResultWidget* widget)
         }
         stream << values.join(",") << "\n";
     }
-    status_label_->setText("Exported query results as CSV");
+    status_label_->setText(tr("Exported query results as CSV"));
 }

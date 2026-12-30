@@ -1,5 +1,8 @@
 #include "history_dialog.h"
 
+#include "../ui_helpers.h"
+#include "../components/table/typed_header_view.h"
+
 #include <QDateTime>
 #include <QDialogButtonBox>
 #include <QHeaderView>
@@ -22,6 +25,9 @@ HistoryDialog::HistoryDialog(QWidget* parent)
     layout->setContentsMargins(18, 18, 18, 18);
     layout->setSpacing(12);
 
+    auto* titleLabel = new QLabel(tr("Query History"), this);
+    titleLabel->setObjectName("windowTitle");
+    layout->addWidget(titleLabel);
     search_edit_ = new QLineEdit(this);
     search_edit_->setPlaceholderText(tr("Search SQL..."));
     search_edit_->setAccessibleName(tr("Search query history"));
@@ -29,10 +35,11 @@ HistoryDialog::HistoryDialog(QWidget* parent)
     layout->addWidget(search_edit_);
 
     table_ = new QTableWidget(0, 4, this);
+    table_->setHorizontalHeader(new TypedHeaderView(table_));
     table_->setHorizontalHeaderLabels({tr("Time"), tr("Connection"), tr("SQL"), tr("Result")});
     table_->setAccessibleName(tr("Query history"));
     table_->verticalHeader()->hide();
-    table_->setShowGrid(false);
+    table_->verticalHeader()->setDefaultSectionSize(29);
     table_->setWordWrap(false);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -53,6 +60,7 @@ HistoryDialog::HistoryDialog(QWidget* parent)
     open_button_ = buttons->addButton(tr("Open in New Tab"), QDialogButtonBox::AcceptRole);
     auto* clear = buttons->addButton(tr("Clear History"), QDialogButtonBox::ResetRole);
     clear->setAutoDefault(false);
+    lith_ui::set_role(open_button_, "primaryButton");
     open_button_->setDefault(true);
     open_button_->setEnabled(false);
     layout->addWidget(buttons);

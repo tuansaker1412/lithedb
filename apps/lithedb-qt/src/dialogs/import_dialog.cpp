@@ -1,5 +1,7 @@
 #include "import_dialog.h"
 
+#include "../components/table/typed_header_view.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QFileDialog>
@@ -36,6 +38,7 @@ ImportDialog::ImportDialog(const lith_models::TableTarget& target, const QJsonAr
     form_->addRow(QString(), null_check_);
 
     mapping_ = new QTableWidget(columns_.size(), ColumnCount, this);
+    mapping_->setHorizontalHeader(new TypedHeaderView(mapping_));
     mapping_->setHorizontalHeaderLabels({tr("Table column"), tr("Type"), tr("From file"), tr("First value")});
     mapping_->setAccessibleName(tr("Column mapping"));
     mapping_->verticalHeader()->hide();

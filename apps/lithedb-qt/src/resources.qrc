@@ -2,5 +2,23 @@
     <qresource prefix="/">
         <file>theme.qss</file>
         <file alias="icons/lithedb.svg">../../../packaging/flatpak/io.github.tuansaker1412.LitheDB.svg</file>
+        <file>images/check.png</file>
+        <file>images/check@2x.png</file>
+        <file>images/chevron-down-dark.png</file>
+        <file>images/chevron-down-dark@2x.png</file>
+        <file>images/chevron-down-light.png</file>
+        <file>images/chevron-down-light@2x.png</file>
+        <file>images/chevron-right-dark.png</file>
+        <file>images/chevron-right-dark@2x.png</file>
+        <file>images/chevron-right-light.png</file>
+        <file>images/chevron-right-light@2x.png</file>
+        <file>images/chevron-up-dark.png</file>
+        <file>images/chevron-up-dark@2x.png</file>
+        <file>images/chevron-up-light.png</file>
+        <file>images/chevron-up-light@2x.png</file>
+        <file>images/close-dark.png</file>
+        <file>images/close-dark@2x.png</file>
+        <file>images/close-light.png</file>
+        <file>images/close-light@2x.png</file>
     </qresource>
 </RCC>

@@ -1,8 +1,11 @@
 #include "filter_dialog.h"
 
+#include "../ui_helpers.h"
+
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -44,7 +47,11 @@ FilterDialog::FilterDialog(const QStringList& columns, const QString& column, QW
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(18, 18, 18, 18);
     layout->setSpacing(12);
+    auto* titleLabel = new QLabel(tr("Add Filter"), this);
+    titleLabel->setObjectName("windowTitle");
+    layout->addWidget(titleLabel);
     auto* form = new QFormLayout;
+    form->setVerticalSpacing(10);
     column_combo_ = new QComboBox(this);
     column_combo_->addItems(columns);
     column_combo_->setCurrentText(column);
@@ -59,6 +66,7 @@ FilterDialog::FilterDialog(const QStringList& columns, const QString& column, QW
     layout->addLayout(form);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Ok)->setText(tr("Add Filter"));
+    lith_ui::set_role(buttons->button(QDialogButtonBox::Ok), "primaryButton");
     layout->addWidget(buttons);
     connect(operator_combo_, &QComboBox::currentIndexChanged, this, [this]() {
         value_edit_->setEnabled(takes_value(operator_combo_->currentData().toString()));

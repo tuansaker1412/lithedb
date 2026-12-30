@@ -16,8 +16,10 @@ public:
 
 private slots:
     void validate_and_accept();
+    void show_error(const QString& error);
 
 private:
     QLineEdit* name_edit_ = nullptr;
     QLabel* info_label_ = nullptr;
+    QLabel* error_label_ = nullptr;
 };

@@ -162,6 +162,14 @@ bool is_text_like_type(const QString& dataType)
         || is_binary_type(dataType);
 }
 
+bool is_numeric_type(const QString& dataType)
+{
+    static const QRegularExpression numeric(
+        "^(tiny|small|medium|big)?(int|integer|serial)\\d*\\b|^(numeric|decimal|real|double|float\\d*|money)\\b",
+        QRegularExpression::CaseInsensitiveOption);
+    return numeric.match(dataType.trimmed()).hasMatch();
+}
+
 TemporalFieldKind temporal_kind_for(const QString& dataType)
 {
     const auto normalized = dataType.trimmed().toLower();

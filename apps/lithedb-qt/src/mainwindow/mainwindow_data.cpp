@@ -16,7 +16,6 @@
 #include <QLocale>
 #include <QMessageBox>
 #include <QPointer>
-#include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QTabWidget>
 #include <QTableView>
@@ -99,8 +98,8 @@ PendingChanges pending_changes(const ResultTableModel* model, const QStandardIte
 QList<TablePageWidget*> MainWindow::table_pages(const QString& connectionId) const
 {
     QList<TablePageWidget*> pages;
-    for (int index = 0; index < data_tabs_->count(); ++index) {
-        auto* page = qobject_cast<TablePageWidget*>(data_tabs_->widget(index));
+    for (int index = 0; index < tabs_->count(); ++index) {
+        auto* page = qobject_cast<TablePageWidget*>(tabs_->widget(index));
         if (page && (connectionId.isEmpty() || page->connection_id() == connectionId)) {
             pages.append(page);
         }
@@ -133,17 +132,14 @@ bool MainWindow::confirm_discard_rows(TablePageWidget* page)
 
 void MainWindow::close_data_tab(int index)
 {
-    auto* widget = data_tabs_->widget(index);
+    auto* widget = tabs_->widget(index);
     if (!widget || !confirm_discard_rows(qobject_cast<TablePageWidget*>(widget))) {
         return;
     }
-    data_tabs_->removeTab(index);
+    tabs_->removeTab(index);
     widget->deleteLater();
-    if (data_tabs_->count() == 0) {
-        data_stack_->setCurrentIndex(0);
-    } else {
-        sync_current_table_page();
-    }
+    update_workspace();
+    sync_current_table_page();
 }
 
 void MainWindow::connect_data_actions(TablePageWidget* page)
@@ -218,8 +214,7 @@ void MainWindow::save_rows(TablePageWidget* page)
             }
             status_label_->setText(tr("Save failed"));
             const auto error = response.value("error").toString();
-            QMessageBox::warning(
-                this, tr("Save Failed"),
+            show_notice(tr("Save Failed"),
                 (failed >= 0 ? tr("Row %1: %2").arg(failed + 1).arg(error) : error)
                     + "\n\n" + tr("Nothing was saved. Your changes are still in the table."));
         });
@@ -281,7 +276,7 @@ void MainWindow::count_rows(TablePageWidget* page)
             // The filters may have changed while the server was counting.
             data->show_count(failed || data->loaded_query() != query ? -1 : response.value("data").toInteger());
             if (failed && !response.value("cancelled").toBool()) {
-                QMessageBox::warning(this, tr("Count Failed"), response.value("error").toString());
+                show_notice(tr("Count Failed"), response.value("error").toString());
             }
         });
 }
@@ -352,7 +347,7 @@ void MainWindow::open_import_dialog(const TableTarget& target)
         "table-structure", {target.connection_id, target.database, target.reference()},
         [this, target](const QJsonObject& response) {
             if (response.contains("error")) {
-                QMessageBox::warning(this, tr("Import CSV"), response.value("error").toString());
+                show_notice(tr("Import CSV"), response.value("error").toString());
                 return;
             }
             const auto columns = response.value("data").toObject().value("columns").toArray();

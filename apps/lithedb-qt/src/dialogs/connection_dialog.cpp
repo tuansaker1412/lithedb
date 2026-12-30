@@ -2,6 +2,7 @@
 
 #include "../bridge_client.h"
 #include "../theme.h"
+#include "../ui_helpers.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -17,6 +18,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QUuid>
 #include <QVBoxLayout>
@@ -61,7 +63,7 @@ ConnectionDialog::ConnectionDialog(const QJsonObject& initial, const QStringList
     layout->addWidget(titleLabel);
 
     tabs_ = new QTabWidget(this);
-    tabs_->setDocumentMode(true);
+    tabs_->tabBar()->setDrawBase(false);
     tabs_->addTab(build_general_page(), tr("General"));
     tabs_->addTab(build_ssh_page(), tr("SSH Tunnel"));
     tabs_->addTab(build_ssl_page(), tr("SSL"));
@@ -80,14 +82,12 @@ ConnectionDialog::ConnectionDialog(const QJsonObject& initial, const QStringList
 
     auto* actions = new QHBoxLayout;
     test_button_ = new QPushButton(tr("Test"), this);
-    test_button_->setObjectName("pillButton");
     test_button_->setAccessibleName(tr("Test connection"));
     test_button_->setAutoDefault(false);
     auto* cancel = new QPushButton(tr("Cancel"), this);
-    cancel->setObjectName("pillButton");
     cancel->setAutoDefault(false);
     save_button_ = new QPushButton(tr("Save"), this);
-    save_button_->setObjectName("accentPillButton");
+    save_button_->setObjectName("primaryButton");
     save_button_->setAccessibleName(tr("Save connection"));
     save_button_->setDefault(true);
     actions->addWidget(test_button_);
@@ -149,7 +149,6 @@ QWidget* ConnectionDialog::build_general_page()
         isEdit ? tr("Leave empty to keep the current password") : tr("Stored in the system keyring"));
     database_edit_ = new QLineEdit(initial_.value("database").toString(), page);
     database_browse_ = new QPushButton(tr("Browse..."), page);
-    database_browse_->setObjectName("pillButton");
     database_browse_->setAutoDefault(false);
     auto* databaseRow = new QWidget(page);
     auto* databaseLayout = new QHBoxLayout(databaseRow);
@@ -213,7 +212,6 @@ QLineEdit* ConnectionDialog::add_file_field(QFormLayout* form, const QString& ca
     auto* edit = new QLineEdit(path, row);
     edit->setAccessibleName(caption);
     auto* browse = new QPushButton(tr("Browse..."), row);
-    browse->setObjectName("pillButton");
     browse->setAutoDefault(false);
     browse->setAccessibleName(tr("Browse for %1").arg(caption));
     layout->addWidget(edit, 1);
@@ -364,9 +362,11 @@ void ConnectionDialog::update_fields()
             : tr("The connection fails when the certificate of the server cannot be verified."));
 }
 
-void ConnectionDialog::show_message(const QString& message)
+void ConnectionDialog::show_message(const QString& message, const QString& tone)
 {
     message_label_->setText(message);
+    message_label_->setProperty("statusTone", tone);
+    lith_ui::set_role(message_label_, message_label_->objectName());
 }
 
 QJsonObject ConnectionDialog::settings()
@@ -374,7 +374,7 @@ QJsonObject ConnectionDialog::settings()
     const auto complain = [this](int tab, QWidget* field, const QString& message) {
         tabs_->setCurrentIndex(tab);
         field->setFocus();
-        show_message(message);
+        show_message(message, "error");
         return QJsonObject();
     };
     const bool sqlite = is_sqlite();
@@ -463,7 +463,12 @@ void ConnectionDialog::test(const QString& trustedFingerprint)
                 return;
             }
             const auto error = response.value("error").toString();
-            page->set_pending(false, response.contains("error") ? error : tr("Connection successful."));
+            page->set_pending(false);
+            if (response.contains("error")) {
+                page->show_message(error, "error");
+            } else {
+                page->show_message(tr("Connection successful."), "success");
+            }
             const auto hostKey = response.value("host_key").toObject();
             if (!hostKey.isEmpty() && confirm_host_key(page, hostKey) && page) {
                 page->test(hostKey.value("fingerprint").toString());
@@ -486,7 +491,8 @@ void ConnectionDialog::save()
                 return;
             }
             page->test_button_->setEnabled(true);
-            page->set_pending(false, response.value("error").toString());
+            page->set_pending(false);
+            page->show_message(response.value("error").toString(), "error");
             if (!response.contains("error")) {
                 page->saved_ = response.value("data").toObject();
                 page->accept();

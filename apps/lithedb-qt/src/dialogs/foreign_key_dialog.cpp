@@ -1,5 +1,7 @@
 #include "foreign_key_dialog.h"
 
+#include "../components/table/typed_header_view.h"
+
 #include <QComboBox>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -37,6 +39,7 @@ ForeignKeyDialog::ForeignKeyDialog(
     });
 
     pairs_ = new QTableWidget(0, 2, this);
+    pairs_->setHorizontalHeader(new TypedHeaderView(pairs_));
     pairs_->setHorizontalHeaderLabels({tr("Column"), tr("Referenced column")});
     pairs_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     pairs_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -49,7 +52,6 @@ ForeignKeyDialog::ForeignKeyDialog(
     auto* add = new QPushButton(tr("Add Pair"), this);
     auto* remove = new QPushButton(tr("Remove Pair"), this);
     for (auto* button : {add, remove}) {
-        button->setObjectName("pillButton");
         button->setAutoDefault(false);
         actions->addWidget(button);
     }

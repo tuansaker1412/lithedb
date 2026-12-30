@@ -7,8 +7,9 @@ class FindReplaceBar;
 class QCheckBox;
 class QComboBox;
 class QLabel;
-class QProgressBar;
 class QPushButton;
+class QSplitter;
+class QueryResultsPane;
 class SqlEditor;
 class SqlSyntaxHighlighter;
 
@@ -29,8 +30,14 @@ public:
     QPushButton* commit_button() const;
     QPushButton* rollback_button() const;
     QCheckBox* autocommit_check() const;
-    QProgressBar* spinner() const;
+    QPushButton* format_button() const;
+    /// The outcome of the last run, shown above the results.
     QLabel* status_label() const;
+    QueryResultsPane* results() const;
+    /// Divides the editor and the results.
+    QSplitter* splitter() const;
+    /// Shows that the chosen connection refuses changes.
+    void set_read_only(bool readOnly);
 
     /// Identifies the dedicated database session of this tab in the bridge.
     QString session_id() const;
@@ -55,7 +62,12 @@ public:
     bool uses_crlf() const;
     void set_uses_crlf(bool crlf);
 
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+
 private:
+    QWidget* build_run_row();
+    QWidget* build_transaction_row();
     void update_controls();
 
     QComboBox* connection_combo_ = nullptr;
@@ -69,8 +81,11 @@ private:
     QPushButton* rollback_button_ = nullptr;
     QCheckBox* autocommit_check_ = nullptr;
     QLabel* transaction_label_ = nullptr;
-    QProgressBar* spinner_ = nullptr;
-    QLabel* status_label_ = nullptr;
+    QPushButton* format_button_ = nullptr;
+    QWidget* transaction_row_ = nullptr;
+    QLabel* read_only_chip_ = nullptr;
+    QueryResultsPane* results_ = nullptr;
+    QSplitter* splitter_ = nullptr;
     SqlSyntaxHighlighter* highlighter_ = nullptr;
     QString session_id_;
     QString transaction_ = QStringLiteral("none");

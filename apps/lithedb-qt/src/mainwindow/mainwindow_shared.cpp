@@ -2,85 +2,48 @@
 
 #include "../models/connection_tree_roles.h"
 #include "../theme.h"
-#include "../ui_helpers.h"
+#include "../icons.h"
 
 #include <QIcon>
 #include <QJsonObject>
 #include <QPainter>
 #include <QPen>
 #include <QPixmap>
-#include <QPolygonF>
 #include <QStandardItem>
 #include <QStringList>
-#include <QStyle>
 #include <QWidget>
 
 namespace lith_mainwindow {
 namespace {
 
+/// A dot in the color of the connection: filled when it is connected, a ring when it is not.
 QIcon connection_status_icon(bool connected, const QColor& color)
 {
-    QPixmap pixmap(color.isValid() ? 20 : 14, 14);
+    QPixmap pixmap(28, 28);
+    pixmap.setDevicePixelRatio(2);
     pixmap.fill(Qt::transparent);
-
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
-
-    const QColor fill = connected ? QColor("#16a34a") : QColor("#94a3b8");
-    const QColor stroke = connected ? QColor("#166534") : QColor("#64748b");
-    painter.setPen(QPen(stroke, 1.2));
-    painter.setBrush(fill);
-    painter.drawEllipse(QRectF(2.0, 2.0, 10.0, 10.0));
-
-    if (!connected) {
-        painter.setPen(QPen(QColor("#ffffff"), 1.4, Qt::SolidLine, Qt::RoundCap));
-        painter.drawLine(QPointF(4.0, 10.0), QPointF(10.0, 4.0));
-    }
-
-    if (color.isValid()) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(color);
-        painter.drawRoundedRect(QRectF(15.5, 0.5, 4.0, 13.0), 1.5, 1.5);
-    }
-
+    const auto fill = color.isValid() ? color : connected ? QColor("#2e9d57") : QColor("#8b8880");
+    painter.setPen(QPen(fill, 1.8));
+    painter.setBrush(connected ? QBrush(fill) : QBrush(Qt::NoBrush));
+    painter.drawEllipse(QRectF(3, 3, 8, 8));
     return QIcon(pixmap);
 }
 
 QPixmap draw_loading_pixmap(int angleDegrees)
 {
-    QPixmap pixmap(14, 14);
+    QPixmap pixmap(28, 28);
+    pixmap.setDevicePixelRatio(2);
     pixmap.fill(Qt::transparent);
-
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
-
-    painter.translate(7.0, 7.0);
-    painter.rotate(angleDegrees);
-    painter.translate(-7.0, -7.0);
-
-    painter.setPen(QPen(QColor("#f59e0b"), 1.6));
-    QRectF arcRect(2.0, 2.0, 10.0, 10.0);
-    painter.drawArc(arcRect, 30 * 16, 240 * 16);
-
-    painter.setBrush(QColor("#f59e0b"));
-    painter.setPen(Qt::NoPen);
-    QPolygonF arrowHead;
-    arrowHead << QPointF(11.5, 3.0) << QPointF(9.5, 2.0) << QPointF(10.0, 4.5);
-    painter.drawPolygon(arrowHead);
-
+    painter.setPen(QPen(lith_theme::token_color("ACCENT_LINE"), 1.8, Qt::SolidLine, Qt::RoundCap));
+    painter.drawArc(QRectF(2, 2, 10, 10), -angleDegrees * 16, 250 * 16);
     return pixmap;
 }
 
 } // namespace
-
-QString query_result_title(const QString& sql)
-{
-    const auto firstLine = sql.split('\n').first().trimmed();
-    if (firstLine.isEmpty()) {
-        return "Query Result";
-    }
-    return firstLine.left(28);
-}
 
 Qt::CursorShape cursor_shape_for_edges(Qt::Edges edges)
 {
@@ -113,39 +76,21 @@ QWidget* make_corner_hint(QWidget* parent, const QString& objectName)
     return hint;
 }
 
-QIcon database_item_icon()
+QIcon object_item_icon(const QString& kind)
 {
-    auto icon = QIcon::fromTheme("server-database");
-    if (!icon.isNull()) {
-        return icon;
-    }
-    return lith_ui::themed_icon("folder-symbolic", QStyle::SP_DirIcon);
-}
-
-QIcon table_item_icon()
-{
-    auto icon = QIcon::fromTheme("view-list-details");
-    if (!icon.isNull()) {
-        return icon;
-    }
-    return lith_ui::themed_icon("x-office-spreadsheet-symbolic", QStyle::SP_FileIcon);
-}
-
-QIcon group_item_icon()
-{
-    return lith_ui::themed_icon("folder-symbolic", QStyle::SP_DirIcon);
-}
-
-QIcon object_item_icon()
-{
-    return lith_ui::themed_icon("text-x-script-symbolic", QStyle::SP_FileIcon);
+    const auto name = kind.endsWith("view")          ? "view"
+        : kind == "function" || kind == "procedure" ? "function"
+        : kind == "trigger"                         ? "trigger"
+        : kind == "sequence"                        ? "sequence"
+                                                    : "table";
+    return lith_ui::icon(name, lith_ui::IconTone::Muted);
 }
 
 QString connection_label(const QStandardItem* item)
 {
     const auto settings = item->data(lith_models::RoleSettings).toJsonObject();
     const auto name = settings.value("name").toString();
-    return settings.value("options").toObject().value("read_only").toBool() ? name + " (read-only)" : name;
+    return settings.value("options").toObject().value("read_only").toBool() ? QObject::tr("%1 (read-only)").arg(name) : name;
 }
 
 void apply_connection_status_icon(QStandardItem* item, bool connected)
@@ -155,21 +100,7 @@ void apply_connection_status_icon(QStandardItem* item, bool connected)
     }
     const auto options = item->data(lith_models::RoleSettings).toJsonObject().value("options").toObject();
     item->setIcon(connection_status_icon(connected, lith_theme::connection_color(options.value("color").toString())));
-    item->setToolTip(connected ? "Connected" : "Disconnected");
-}
-
-QIcon connection_loading_icon()
-{
-    return QIcon(draw_loading_pixmap(0));
-}
-
-void apply_connection_loading_icon(QStandardItem* item)
-{
-    if (!item) {
-        return;
-    }
-    item->setIcon(connection_loading_icon());
-    item->setToolTip("Connecting...");
+    item->setToolTip(connected ? QObject::tr("Connected") : QObject::tr("Not connected"));
 }
 
 QIcon rotated_connection_loading_icon(int angleDegrees)

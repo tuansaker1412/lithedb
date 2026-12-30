@@ -4,7 +4,6 @@
 #include <QJsonObject>
 #include <QWidget>
 
-class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QMenu;
@@ -54,6 +53,12 @@ public:
     QList<int> selected_rows() const;
     void set_saving(bool saving);
     void set_counting(bool counting);
+    void show_loading(bool loading);
+    /// Shows which rows are on screen. The page is ready from then on.
+    void show_range(quint64 first, int count);
+    /// The rows on screen stayed, because others could not be loaded.
+    void restore_range();
+    bool is_ready() const;
     /// Shows the number of matching rows; a negative number hides it.
     void show_count(qint64 count);
     /// Close open cell editor before model reset/delete.
@@ -83,7 +88,10 @@ signals:
     void followRequested(const QJsonObject& target);
 
 private:
-    void build_filter_row(QHBoxLayout* row);
+    QWidget* build_tool_row();
+    QWidget* build_filter_chips();
+    QWidget* build_changes_row();
+    QWidget* build_footer_row();
     void show_context_menu(const QPoint& pos);
     void add_filter(const QString& column, const QString& name, const QString& value);
     void add_filter_from_dialog(const QString& column);
@@ -110,6 +118,9 @@ private:
     QLabel* count_label_ = nullptr;
     QPushButton* save_button_ = nullptr;
     QPushButton* discard_button_ = nullptr;
+    QWidget* changes_row_ = nullptr;
+    QLabel* changes_label_ = nullptr;
+    QLabel* changes_detail_ = nullptr;
     QList<QWidget*> edit_actions_;
 
     QJsonArray filters_;
@@ -117,6 +128,8 @@ private:
     bool sort_descending_ = false;
     QJsonObject loaded_query_;
     QJsonArray foreign_keys_;
+    bool ready_ = false;
+    QString range_text_;
     bool counting_ = false;
     bool saving_ = false;
     bool read_only_ = false;

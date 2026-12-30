@@ -38,6 +38,7 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QTabWidget>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QTableView>
@@ -51,7 +52,7 @@ void MainWindow::load_table_content(const TableTarget& target, const QJsonObject
 {
     auto* open = open_table_page(target);
     if (open && open->data_widget()->has_changes()) {
-        data_tabs_->setCurrentWidget(open);
+        tabs_->setCurrentWidget(open);
         if (query.isEmpty() || !confirm_discard_rows(open)) {
             return;
         }
@@ -62,7 +63,7 @@ void MainWindow::load_table_content(const TableTarget& target, const QJsonObject
     }
     tablePage->set_current_page(0);
     sync_current_table_page();
-    data_stack_->setCurrentIndex(1);
+    update_workspace();
     load_current_table_page();
 }
 
@@ -70,7 +71,7 @@ void MainWindow::reload_current_table()
 {
     auto* page = current_table_page();
     if (!page) {
-        status_label_->setText("No table selected");
+        status_label_->setText(tr("No table selected"));
         return;
     }
     if (confirm_discard_rows(page)) {
@@ -94,12 +95,12 @@ void MainWindow::sync_current_table_page()
 TablePageWidget* MainWindow::ensure_table_tab(const TableTarget& target)
 {
     const auto key = target.key();
-    for (int index = 0; index < data_tabs_->count(); ++index) {
-        auto* page = qobject_cast<TablePageWidget*>(data_tabs_->widget(index));
+    for (int index = 0; index < tabs_->count(); ++index) {
+        auto* page = qobject_cast<TablePageWidget*>(tabs_->widget(index));
         if (!page || page->property("tabKey").toString() != key) {
             continue;
         }
-        data_tabs_->setCurrentIndex(index);
+        tabs_->setCurrentIndex(index);
         return page;
     }
 
@@ -129,21 +130,20 @@ TablePageWidget* MainWindow::ensure_table_tab(const TableTarget& target)
     connect(tablePage->data_widget(), &TableDataWidget::openCellRequested, this, [this, tablePage](const QModelIndex& index) {
         open_cell_value_dialog(tablePage->data_widget()->grid(), tablePage->data_widget()->model(), index, true);
     });
-    connect(tablePage->data_widget(), &TableDataWidget::pageSizeChanged, this, [this, tablePage](int new_size) {
+    connect(tablePage->data_widget(), &TableDataWidget::pageSizeChanged, this, [this, tablePage](int) {
         if (!confirm_discard_rows(tablePage)) {
             const QSignalBlocker blocker(tablePage->data_widget()->page_size_combo());
-            tablePage->data_widget()->page_size_combo()->setCurrentText(QString::number(current_table_page_size_));
+            tablePage->data_widget()->page_size_combo()->setCurrentText(QString::number(tablePage->page_size()));
             return;
         }
-        current_table_page_size_ = new_size;
         current_table_page_ = 0;
         load_current_table_page();
     });
     connect(tablePage->structure_widget(), &TableStructureWidget::reloadRequested, this, [this]() { reload_current_table(); });
     connect_structure_actions(tablePage);
-    const auto tabIndex = data_tabs_->addTab(tablePage, target.display_name());
+    const auto tabIndex = tabs_->addTab(tablePage, target.display_name());
     show_connection_colors();
-    data_tabs_->setCurrentIndex(tabIndex);
+    tabs_->setCurrentIndex(tabIndex);
     return tablePage;
 }
 
@@ -196,23 +196,22 @@ void MainWindow::connect_structure_actions(TablePageWidget* page)
 
 TablePageWidget* MainWindow::current_table_page() const
 {
-    return qobject_cast<TablePageWidget*>(data_tabs_ ? data_tabs_->currentWidget() : nullptr);
+    return qobject_cast<TablePageWidget*>(tabs_ ? tabs_->currentWidget() : nullptr);
 }
 
 void MainWindow::set_table_page_loading(TablePageWidget* tablePage, bool loading, const QString& message)
 {
-    if (!tablePage) {
-        return;
+    auto* data = tablePage->data_widget();
+    auto* structure = tablePage->structure_widget();
+    data->show_loading(loading);
+    structure->spinner()->setVisible(loading);
+    if (loading) {
+        data->stack()->setCurrentIndex(0);
+        structure->foreign_key_stack()->setCurrentIndex(0);
+        structure->index_stack()->setCurrentIndex(0);
     }
-    tablePage->data_widget()->stack()->setCurrentIndex(loading ? 0 : tablePage->data_widget()->stack()->currentIndex());
-    tablePage->structure_widget()->foreign_key_stack()->setCurrentIndex(loading ? 0 : tablePage->structure_widget()->foreign_key_stack()->currentIndex());
-    tablePage->structure_widget()->index_stack()->setCurrentIndex(loading ? 0 : tablePage->structure_widget()->index_stack()->currentIndex());
-    tablePage->data_widget()->spinner()->setVisible(loading);
-    tablePage->structure_widget()->spinner()->setVisible(loading);
-    if (!message.isEmpty()) {
-        tablePage->data_widget()->status_label()->setText(message);
-        tablePage->structure_widget()->status_label()->setText(message);
-    }
+    data->status_label()->setText(message);
+    structure->status_label()->setText(message);
 }
 
 void MainWindow::load_current_table_page()
@@ -230,13 +229,14 @@ void MainWindow::load_table_page(TablePageWidget* page)
     const auto name = target.display_name();
     const auto number = page->current_page();
     const auto pageSize = page->data_widget()->page_size_combo()->currentText().toULongLong();
+    page->set_page_size(pageSize);
     const int load = page->begin_load();
     // Prevent commitData/closeEditor on a dying editor when the model resets.
     page->data_widget()->prepare_for_model_reset();
 
     const auto query = page->data_widget()->query();
-    status_label_->setText(QString("Loading %1 page %2...").arg(name).arg(number + 1));
-    set_table_page_loading(page, true, QString("Loading page %1...").arg(number + 1));
+    status_label_->setText(tr("Loading %1 page %2...").arg(name).arg(number + 1));
+    set_table_page_loading(page, true, tr("Loading..."));
     if (status_progress_) {
         status_progress_->show();
     }
@@ -253,10 +253,14 @@ void MainWindow::load_table_page(TablePageWidget* page)
             }
             if (response.contains("error")) {
                 const auto err = response.value("error").toString();
-                status_label_->setText("Load failed");
-                set_table_page_loading(page, false, "Load failed");
-                page->data_widget()->stack()->setCurrentIndex(page->data_widget()->model()->rowCount() == 0 ? 1 : 2);
-                QMessageBox::warning(this, "Load Table Failed", err);
+                status_label_->setText(tr("Load failed"));
+                set_table_page_loading(page, false, tr("Load failed"));
+                const bool hasRows = page->data_widget()->model()->rowCount() > 0;
+                page->data_widget()->stack()->setCurrentIndex(hasRows ? 2 : 1);
+                if (hasRows) {
+                    page->data_widget()->restore_range();
+                }
+                show_notice(tr("Load Table Failed"), err);
                 return;
             }
             const auto resultObject = response.value("data").toObject();
@@ -273,45 +277,40 @@ void MainWindow::load_table_page(TablePageWidget* page)
             data->next_button()->setEnabled(totalInPage >= static_cast<int>(pageSize));
 
             // Show grid as soon as first progressive batch is in; structure loads in parallel.
-            set_table_page_loading(page, false,
-                totalInPage == 0
-                    ? QString("Page %1 empty").arg(number + 1)
-                    : QString("Page %1 — showing rows...").arg(number + 1));
-            data_stack_->setCurrentIndex(1);
+            set_table_page_loading(page, false, tr("Loading columns..."));
 
             BridgeClient::instance()->send_command("table-structure",
                 {target.connection_id, target.database, target.reference()},
-                [this, name, number, page, load, totalInPage](const QJsonObject& structResponse) {
+                [this, name, number, page, pageSize, load, totalInPage](const QJsonObject& structResponse) {
                     if (!page || page->current_load() != load) {
                         return;
                     }
                     if (!structResponse.contains("error")) {
                         populate_structure_page(page, structResponse.value("data").toObject());
                     } else {
-                        page->structure_widget()->status_label()->setText("Structure load failed");
-                        QMessageBox::warning(this, "Load Structure Failed", structResponse.value("error").toString());
+                        page->structure_widget()->status_label()->setText(tr("Structure load failed"));
+                        show_notice(tr("Load Structure Failed"), structResponse.value("error").toString());
                         if (!page) {
                             return;
                         }
                     }
                     auto* data = page->data_widget();
                     auto* model = data->model();
-                    const auto ready = QString("Page %1 ready").arg(number + 1);
-                    const auto finishStatus = QString("Loaded %1 page %2 (%3 rows)")
+                    const auto finish = [this, data, first = number * pageSize + 1, totalInPage](const QString& status) {
+                        data->show_range(first, totalInPage);
+                        status_label_->setText(status);
+                    };
+                    const auto finishStatus = tr("Loaded %1 page %2 (%3 rows)")
                         .arg(name)
                         .arg(number + 1)
                         .arg(totalInPage);
                     if (model->isProgressivelyLoading()) {
                         connect(model, &ResultTableModel::progressiveLoadFinished, data,
-                            [this, data, ready, finishStatus]() {
-                                data->status_label()->setText(ready);
-                                status_label_->setText(finishStatus);
-                            },
+                            [finish, finishStatus]() { finish(finishStatus); },
                             Qt::SingleShotConnection);
-                        status_label_->setText(QString("Loading remaining rows for %1...").arg(name));
+                        status_label_->setText(tr("Loading remaining rows for %1...").arg(name));
                     } else {
-                        data->status_label()->setText(ready);
-                        status_label_->setText(finishStatus);
+                        finish(finishStatus);
                     }
                 }
             );
@@ -325,7 +324,8 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
     auto* foreignKeyModel = tablePage->structure_widget()->foreign_key_model();
     auto* indexModel = tablePage->structure_widget()->index_model();
     structureModel->clear();
-    structureModel->setHorizontalHeaderLabels({"#", "Column", "Type", "Nullable", "Key", "Auto Increment", "Default"});
+    structureModel->setHorizontalHeaderLabels(
+        {"#", tr("Column"), tr("Type"), tr("Nullable"), tr("Key"), tr("Auto Increment"), tr("Default")});
     int rowIndex = 1;
     for (const auto& columnValue : object.value("columns").toArray()) {
         const auto column = columnValue.toObject();
@@ -346,7 +346,7 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
     tablePage->data_widget()->set_structure(structureModel, object.value("foreign_keys").toArray());
 
     foreignKeyModel->clear();
-    foreignKeyModel->setHorizontalHeaderLabels({"Constraint", "Column", "References"});
+    foreignKeyModel->setHorizontalHeaderLabels({tr("Constraint"), tr("Column"), tr("References")});
     for (const auto& foreignKeyValue : object.value("foreign_keys").toArray()) {
         const auto foreignKey = foreignKeyValue.toObject();
         QStringList references{
@@ -364,7 +364,7 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
     }
 
     indexModel->clear();
-    indexModel->setHorizontalHeaderLabels({"Index", "Columns", "Unique", "Kind"});
+    indexModel->setHorizontalHeaderLabels({tr("Index"), tr("Columns"), tr("Unique"), tr("Kind")});
     for (const auto& indexValue : object.value("indexes").toArray()) {
         const auto index = indexValue.toObject();
         QStringList columns;
@@ -386,12 +386,15 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
 
     tablePage->structure_widget()->foreign_key_stack()->setCurrentIndex(foreignKeyModel->rowCount() == 0 ? 1 : 2);
     tablePage->structure_widget()->index_stack()->setCurrentIndex(indexModel->rowCount() == 0 ? 1 : 2);
-    tablePage->structure_widget()->status_label()->setText(
-        QString("%1 columns · %2 FK · %3 indexes")
-            .arg(structureModel->rowCount())
-            .arg(foreignKeyModel->rowCount())
-            .arg(indexModel->rowCount())
-    );
+    tablePage->structure_widget()->fit_columns();
+    const auto count = [](int number, const QString& one, const QString& many) {
+        return number == 1 ? one : many.arg(number);
+    };
+    tablePage->structure_widget()->status_label()->setText(QStringList{
+        count(structureModel->rowCount(), tr("1 column"), tr("%1 columns")),
+        count(foreignKeyModel->rowCount(), tr("1 foreign key"), tr("%1 foreign keys")),
+        count(indexModel->rowCount(), tr("1 index"), tr("%1 indexes")),
+    }.join(", "));
 }
 
 void MainWindow::copy_selected_cell()
@@ -399,11 +402,11 @@ void MainWindow::copy_selected_cell()
     auto* tablePage = current_table_page();
     const auto index = tablePage ? tablePage->data_widget()->grid()->currentIndex() : QModelIndex();
     if (!index.isValid()) {
-        status_label_->setText("No cell selected");
+        status_label_->setText(tr("No cell selected"));
         return;
     }
     QGuiApplication::clipboard()->setText(index.data().toString());
-    status_label_->setText("Cell copied to clipboard");
+    status_label_->setText(tr("Cell copied to clipboard"));
 }
 
 void MainWindow::open_cell_value_dialog(
@@ -436,7 +439,7 @@ void MainWindow::open_cell_value_dialog(
     }
 
     QDialog dialog(this);
-    dialog.setWindowTitle("Cell Value");
+    dialog.setWindowTitle(tr("Cell Value"));
     dialog.setModal(true);
     dialog.resize(760, 520);
 
@@ -447,15 +450,6 @@ void MainWindow::open_cell_value_dialog(
     auto* titleLabel = new QLabel(columnName, &dialog);
     titleLabel->setObjectName("windowTitle");
     layout->addWidget(titleLabel);
-
-    auto* introLabel = new QLabel(
-        allow_row_edit
-            ? "Review the full value below. Use Edit Row if you want to update this record."
-            : "Review the full value below and copy it if needed."
-    );
-    introLabel->setObjectName("placeholderDescription");
-    introLabel->setWordWrap(true);
-    layout->addWidget(introLabel);
 
     QVBoxLayout* metaCardLayout = nullptr;
     auto* metaPanel = lith_ui::create_dialog_card(&dialog, metaCardLayout);
@@ -474,10 +468,10 @@ void MainWindow::open_cell_value_dialog(
         metaLayout->addWidget(valueWidget, row, column + 1);
     };
 
-    add_meta_row(0, 0, "Column", columnName);
-    add_meta_row(0, 2, "Row", QString::number(index.row() + 1));
-    add_meta_row(1, 0, "Value", isNullValue ? "NULL" : "Text");
-    add_meta_row(1, 2, "Type", dataType.isEmpty() ? "Unknown" : dataType);
+    add_meta_row(0, 0, tr("Column"), columnName);
+    add_meta_row(0, 2, tr("Row"), QString::number(index.row() + 1));
+    add_meta_row(1, 0, tr("Value"), isNullValue ? QString("NULL") : tr("Text"));
+    add_meta_row(1, 2, tr("Type"), dataType.isEmpty() ? tr("Unknown") : dataType);
     metaCardLayout->addLayout(metaLayout);
     layout->addWidget(metaPanel);
 
@@ -495,14 +489,13 @@ void MainWindow::open_cell_value_dialog(
     actionLayout->setContentsMargins(0, 0, 0, 0);
     actionLayout->setSpacing(8);
 
-    auto* copyButton = new QPushButton("Copy Value", &dialog);
-    copyButton->setObjectName("pillButton");
+    auto* copyButton = new QPushButton(tr("Copy Value"), &dialog);
     actionLayout->addWidget(copyButton);
 
     QPushButton* editRowButton = nullptr;
     if (allow_row_edit) {
-        editRowButton = new QPushButton("Edit Row", &dialog);
-        editRowButton->setObjectName("accentPillButton");
+        editRowButton = new QPushButton(tr("Edit Row"), &dialog);
+        editRowButton->setObjectName("primaryButton");
         actionLayout->addWidget(editRowButton);
     }
 
@@ -515,7 +508,7 @@ void MainWindow::open_cell_value_dialog(
     bool openRowEditor = false;
     connect(copyButton, &QPushButton::clicked, &dialog, [this, rawValue, isNullValue]() {
         QGuiApplication::clipboard()->setText(isNullValue ? "NULL" : rawValue);
-        status_label_->setText("Cell copied to clipboard");
+        status_label_->setText(tr("Cell copied to clipboard"));
     });
     if (editRowButton) {
         connect(editRowButton, &QPushButton::clicked, &dialog, [&dialog, &openRowEditor]() {
@@ -537,7 +530,7 @@ void MainWindow::copy_selected_row_json()
     auto* resultGrid = tablePage ? tablePage->data_widget()->grid() : nullptr;
     auto* resultModel = tablePage ? tablePage->data_widget()->model() : nullptr;
     if (!resultGrid || !resultGrid->selectionModel() || !resultGrid->selectionModel()->hasSelection()) {
-        status_label_->setText("No row selected");
+        status_label_->setText(tr("No row selected"));
         return;
     }
     const auto row = resultGrid->selectionModel()->selectedRows().first().row();
@@ -549,7 +542,7 @@ void MainWindow::copy_selected_row_json()
         );
     }
     QGuiApplication::clipboard()->setText(QJsonDocument(object).toJson(QJsonDocument::Compact));
-    status_label_->setText("Row copied as JSON");
+    status_label_->setText(tr("Row copied as JSON"));
 }
 
 void MainWindow::copy_selected_row_csv()
@@ -558,7 +551,7 @@ void MainWindow::copy_selected_row_csv()
     auto* resultGrid = tablePage ? tablePage->data_widget()->grid() : nullptr;
     auto* resultModel = tablePage ? tablePage->data_widget()->model() : nullptr;
     if (!resultGrid || !resultGrid->selectionModel() || !resultGrid->selectionModel()->hasSelection()) {
-        status_label_->setText("No row selected");
+        status_label_->setText(tr("No row selected"));
         return;
     }
     const auto row = resultGrid->selectionModel()->selectedRows().first().row();
@@ -569,5 +562,5 @@ void MainWindow::copy_selected_row_csv()
                 : lith_table::escape_csv_field(resultModel->cellText(row, column)));
     }
     QGuiApplication::clipboard()->setText(values.join(","));
-    status_label_->setText("Row copied as CSV");
+    status_label_->setText(tr("Row copied as CSV"));
 }

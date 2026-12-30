@@ -1,5 +1,7 @@
 #include "theme.h"
 
+#include "models/preferences.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QLinearGradient>
@@ -11,12 +13,9 @@
 
 #include <algorithm>
 #include <utility>
-#include <vector>
 
 namespace lith_theme {
 namespace {
-
-using ThemeTokenMap = std::vector<std::pair<QString, QString>>;
 
 QString theme_mode_key(ThemeMode mode)
 {
@@ -42,191 +41,94 @@ ThemeMode theme_mode_from_key(const QString& mode)
     return ThemeMode::FollowSystem;
 }
 
+struct ThemeToken {
+    const char* name;
+    const char* light;
+    const char* dark;
+};
+
+/// The stylesheet refers to these as __LITHEDB_<name>__.
+constexpr ThemeToken Tokens[] = {
+    {"SURFACE", "#ffffff", "#1f1f21"},
+    {"SIDEBAR", "#f6f5f2", "#262629"},
+    {"BAR", "#fbfaf8", "#232326"},
+    {"TEXT", "#22211e", "#ecebe8"},
+    {"TEXT_MUTED", "#66635c", "#a9a6a0"},
+    {"TEXT_ON_ACCENT", "#2a1f00", "#2a1f00"},
+    {"LINE", "#e3e1db", "#38383c"},
+    {"FIELD_BORDER", "#cbc8c0", "#55555b"},
+    {"HOVER", "#eceae5", "#323236"},
+    {"PRESSED", "#e0ddd6", "#3c3c41"},
+    {"ACCENT", "#f5bd1f", "#f5bd1f"},
+    {"ACCENT_HOVER", "#e8ae0a", "#ffce45"},
+    {"ACCENT_LINE", "#b98500", "#f5bd1f"},
+    {"SELECTION", "#fdf0c6", "#4b3d12"},
+    {"DISABLED_TEXT", "#a3a098", "#6c6a67"},
+    {"DISABLED_LINE", "#e3e1db", "#3a3a3e"},
+    {"SCROLLBAR", "#cfccc4", "#4b4b50"},
+    {"SCROLLBAR_HOVER", "#aeaaa0", "#66666c"},
+    {"LINK", "#8a5a00", "#f5bd1f"},
+    {"SUCCESS_TEXT", "#2e7d46", "#7fd199"},
+    {"DANGER", "#b3261e", "#d9534a"},
+    {"DANGER_HOVER", "#931d17", "#e26a62"},
+    {"DANGER_TEXT", "#b3261e", "#ff9a90"},
+    {"DANGER_SOFT", "#fbe4e1", "#4a2523"},
+    {"ROW_EDITED", "#edf4fd", "#22303f"},
+    {"CELL_EDITED", "#d3e5fb", "#28507c"},
+    {"ROW_ADDED", "#e3f3e6", "#1f3b27"},
+    {"ROW_DELETED", "#fbe4e1", "#4a2523"},
+    {"SQL_KEYWORD", "#7a3e9d", "#d3a4f0"},
+    {"SQL_FUNCTION", "#2a62a8", "#8dbcf0"},
+    {"SQL_TYPE", "#a8325a", "#f09ab4"},
+    {"SQL_NUMBER", "#a8480f", "#f0a878"},
+    {"SQL_STRING", "#2f6f3e", "#93cf9f"},
+    {"SQL_COMMENT", "#6f6c65", "#9c9993"},
+    {"IMAGES", "light", "dark"},
+};
+
+QString token_value(const QString& name, bool dark)
+{
+    for (const auto& token : Tokens) {
+        if (name == QLatin1String(token.name)) {
+            return QString::fromLatin1(dark ? token.dark : token.light);
+        }
+    }
+    Q_ASSERT_X(false, "theme token", qPrintable(name));
+    return {};
+}
+
 QPalette build_palette(bool dark)
 {
+    const std::pair<QPalette::ColorRole, const char*> roles[] = {
+        {QPalette::Window, "SURFACE"},
+        {QPalette::WindowText, "TEXT"},
+        {QPalette::Base, "SURFACE"},
+        {QPalette::AlternateBase, "BAR"},
+        {QPalette::ToolTipBase, "SIDEBAR"},
+        {QPalette::ToolTipText, "TEXT"},
+        {QPalette::Text, "TEXT"},
+        {QPalette::Button, "SURFACE"},
+        {QPalette::ButtonText, "TEXT"},
+        {QPalette::BrightText, "TEXT"},
+        {QPalette::PlaceholderText, "TEXT_MUTED"},
+        {QPalette::Highlight, "SELECTION"},
+        {QPalette::HighlightedText, "TEXT"},
+        {QPalette::Link, "LINK"},
+        {QPalette::LinkVisited, "LINK"},
+        {QPalette::Light, "HOVER"},
+        {QPalette::Midlight, "HOVER"},
+        {QPalette::Mid, "FIELD_BORDER"},
+        {QPalette::Dark, "FIELD_BORDER"},
+        {QPalette::Shadow, "FIELD_BORDER"},
+    };
     QPalette palette;
-    if (dark) {
-        palette.setColor(QPalette::Window, QColor("#1c1714"));
-        palette.setColor(QPalette::WindowText, QColor("#ece4da"));
-        palette.setColor(QPalette::Base, QColor("#221a15"));
-        palette.setColor(QPalette::AlternateBase, QColor("#2a221c"));
-        palette.setColor(QPalette::ToolTipBase, QColor("#221a15"));
-        palette.setColor(QPalette::ToolTipText, QColor("#ece4da"));
-        palette.setColor(QPalette::Text, QColor("#ece4da"));
-        palette.setColor(QPalette::Button, QColor("#251e19"));
-        palette.setColor(QPalette::ButtonText, QColor("#ece4da"));
-        palette.setColor(QPalette::BrightText, QColor("#ffffff"));
-        palette.setColor(QPalette::PlaceholderText, QColor("#9a8b7c"));
-        palette.setColor(QPalette::Highlight, QColor("#5a3d2a"));
-        palette.setColor(QPalette::HighlightedText, QColor("#f4e9dc"));
-        palette.setColor(QPalette::Light, QColor("#2e241e"));
-        palette.setColor(QPalette::Midlight, QColor("#34291f"));
-        palette.setColor(QPalette::Mid, QColor("#4a3a30"));
-        palette.setColor(QPalette::Dark, QColor("#120d0a"));
-        palette.setColor(QPalette::Shadow, QColor("#0a0706"));
-        return palette;
+    for (const auto& [role, token] : roles) {
+        palette.setColor(role, QColor(token_value(token, dark)));
     }
-
-    palette.setColor(QPalette::Window, QColor("#f6f1ea"));
-    palette.setColor(QPalette::WindowText, QColor("#2a2018"));
-    palette.setColor(QPalette::Base, QColor("#fffaf5"));
-    palette.setColor(QPalette::AlternateBase, QColor("#f5efe6"));
-    palette.setColor(QPalette::ToolTipBase, QColor("#fffaf5"));
-    palette.setColor(QPalette::ToolTipText, QColor("#2a2018"));
-    palette.setColor(QPalette::Text, QColor("#2a2018"));
-    palette.setColor(QPalette::Button, QColor("#fffaf5"));
-    palette.setColor(QPalette::ButtonText, QColor("#2a2018"));
-    palette.setColor(QPalette::BrightText, QColor("#ffffff"));
-    palette.setColor(QPalette::PlaceholderText, QColor("#9a8b7c"));
-    palette.setColor(QPalette::Highlight, QColor("#ecdccb"));
-    palette.setColor(QPalette::HighlightedText, QColor("#3a2418"));
-    palette.setColor(QPalette::Light, QColor("#fffaf5"));
-    palette.setColor(QPalette::Midlight, QColor("#efe6db"));
-    palette.setColor(QPalette::Mid, QColor("#c9b8a6"));
-    palette.setColor(QPalette::Dark, QColor("#a89682"));
-    palette.setColor(QPalette::Shadow, QColor("#7a6b5c"));
+    for (const auto role : {QPalette::WindowText, QPalette::Text, QPalette::ButtonText}) {
+        palette.setColor(QPalette::Disabled, role, QColor(token_value("DISABLED_TEXT", dark)));
+    }
     return palette;
-}
-
-const ThemeTokenMap& light_theme_tokens()
-{
-    static const ThemeTokenMap tokens = {
-        {"__LITHEDB_WINDOW_BG__", "#f6f1ea"},
-        {"__LITHEDB_SURFACE_BG__", "#fffaf5"},
-        {"__LITHEDB_SURFACE_ALT_BG__", "#f5efe6"},
-        {"__LITHEDB_SURFACE_PANEL_BG__", "#f3ede3"},
-        {"__LITHEDB_SURFACE_SIDEBAR_BG__", "#f1ebe2"},
-        {"__LITHEDB_TEXT_PRIMARY__", "#2a2018"},
-        {"__LITHEDB_TEXT_STRONG__", "#1c140d"},
-        {"__LITHEDB_TEXT_HEADING__", "#241a12"},
-        {"__LITHEDB_TEXT_SECONDARY__", "#6b5d50"},
-        {"__LITHEDB_TEXT_TERTIARY__", "#574a3f"},
-        {"__LITHEDB_TEXT_MUTED__", "#6b5d50"},
-        {"__LITHEDB_TEXT_SUBTLE__", "#8a7b6c"},
-        {"__LITHEDB_TEXT_ON_ACCENT__", "#ffffff"},
-        {"__LITHEDB_BORDER_SUBTLE__", "#e0d5c8"},
-        {"__LITHEDB_BORDER_SOFT__", "#e8dfd3"},
-        {"__LITHEDB_FIELD_BORDER__", "#d4c5b4"},
-        {"__LITHEDB_GRIDLINE__", "#efe7dc"},
-        {"__LITHEDB_SPLITTER_BG__", "#ddd2c4"},
-        {"__LITHEDB_HOVER_BG__", "#efe6db"},
-        {"__LITHEDB_HOVER_SOFT_BG__", "#f2ebe1"},
-        {"__LITHEDB_HOVER_SUBTLE_BG__", "#f5efe6"},
-        {"__LITHEDB_ITEM_HOVER_BG__", "#f0e8dd"},
-        {"__LITHEDB_MENU_HOVER_BG__", "#e8d8c8"},
-        {"__LITHEDB_TAB_HOVER_BG__", "#f0e8dd"},
-        {"__LITHEDB_SELECTION_BG__", "#ecdccb"},
-        {"__LITHEDB_SELECTION_TEXT__", "#3a2418"},
-        {"__LITHEDB_ACCENT_BG__", "#8a5a3c"},
-        {"__LITHEDB_ACCENT_BG_HOVER__", "#744730"},
-        {"__LITHEDB_ACCENT_SOFT__", "#c4a07a"},
-        {"__LITHEDB_DISABLED_BG__", "#f0e8dd"},
-        {"__LITHEDB_DISABLED_TEXT__", "#b0a294"},
-        {"__LITHEDB_DISABLED_BORDER__", "#e0d5c8"},
-        {"__LITHEDB_DISABLED_SELECTION_BG__", "#efe6db"},
-        {"__LITHEDB_DISABLED_SELECTION_TEXT__", "#b0a294"},
-        {"__LITHEDB_PROGRESS_BG__", "#e8dfd3"},
-        {"__LITHEDB_EDITOR_BG__", "#fffaf5"},
-        {"__LITHEDB_EDITOR_ALT_BG__", "#fdf8f2"},
-        {"__LITHEDB_HEADER_BG__", "#f5efe6"},
-        {"__LITHEDB_HEADER_HOVER_BG__", "#efe6db"},
-        {"__LITHEDB_ABOUT_GRADIENT_START__", "#f6ece1"},
-        {"__LITHEDB_ABOUT_GRADIENT_END__", "#ead9c8"},
-        {"__LITHEDB_ABOUT_BORDER__", "#e0cdb8"},
-        {"__LITHEDB_BADGE_BG__", "#f0e0d0"},
-        {"__LITHEDB_BADGE_TEXT__", "#6b4a30"},
-        {"__LITHEDB_BADGE_BORDER__", "#e0cdb8"},
-        {"__LITHEDB_DANGER_TEXT__", "#b42318"},
-        {"__LITHEDB_CHECKBOX_BORDER__", "#c4b5a4"},
-        {"__LITHEDB_CHECKBOX_DISABLED_TEXT__", "#b0a294"},
-        {"__LITHEDB_SCROLLBAR_HANDLE__", "#c9b8a6"},
-        {"__LITHEDB_SCROLLBAR_HANDLE_HOVER__", "#b09a86"},
-        {"__LITHEDB_CORNER_HINT_BG__", "rgba(138, 90, 60, 0.14)"},
-        {"__LITHEDB_CORNER_HINT_BORDER__", "rgba(138, 90, 60, 0.30)"},
-        {"__LITHEDB_DANGER_BG__", "#dc2626"},
-        {"__LITHEDB_DANGER_BG_HOVER__", "#b91c1c"},
-        {"__LITHEDB_DANGER_BANNER_BG__", "#fef2f2"},
-        {"__LITHEDB_DANGER_BANNER_BORDER__", "#fecaca"},
-        {"__LITHEDB_DANGER_DISABLED_BG__", "#9ca3af"},
-        {"__LITHEDB_DANGER_DISABLED_TEXT__", "#d1d5db"},
-        {"__LITHEDB_DANGER_TEXT_ON__", "#ffffff"},
-    };
-    return tokens;
-}
-
-const ThemeTokenMap& dark_theme_tokens()
-{
-    static const ThemeTokenMap tokens = {
-        {"__LITHEDB_WINDOW_BG__", "#1c1714"},
-        {"__LITHEDB_SURFACE_BG__", "#251e19"},
-        {"__LITHEDB_SURFACE_ALT_BG__", "#2a221c"},
-        {"__LITHEDB_SURFACE_PANEL_BG__", "#28201a"},
-        {"__LITHEDB_SURFACE_SIDEBAR_BG__", "#18120e"},
-        {"__LITHEDB_TEXT_PRIMARY__", "#ece4da"},
-        {"__LITHEDB_TEXT_STRONG__", "#fbf5ed"},
-        {"__LITHEDB_TEXT_HEADING__", "#f4ece2"},
-        {"__LITHEDB_TEXT_SECONDARY__", "#b8a99a"},
-        {"__LITHEDB_TEXT_TERTIARY__", "#c9bcae"},
-        {"__LITHEDB_TEXT_MUTED__", "#b8a99a"},
-        {"__LITHEDB_TEXT_SUBTLE__", "#9a8b7c"},
-        {"__LITHEDB_TEXT_ON_ACCENT__", "#1c140d"},
-        {"__LITHEDB_BORDER_SUBTLE__", "#3a2e26"},
-        {"__LITHEDB_BORDER_SOFT__", "#42352c"},
-        {"__LITHEDB_FIELD_BORDER__", "#4a3a30"},
-        {"__LITHEDB_GRIDLINE__", "#2e241e"},
-        {"__LITHEDB_SPLITTER_BG__", "#3a2e26"},
-        {"__LITHEDB_HOVER_BG__", "#34291f"},
-        {"__LITHEDB_HOVER_SOFT_BG__", "#2e241c"},
-        {"__LITHEDB_HOVER_SUBTLE_BG__", "#2a201a"},
-        {"__LITHEDB_ITEM_HOVER_BG__", "#34291f"},
-        {"__LITHEDB_MENU_HOVER_BG__", "#4a3528"},
-        {"__LITHEDB_TAB_HOVER_BG__", "#2e241c"},
-        {"__LITHEDB_SELECTION_BG__", "#5a3d2a"},
-        {"__LITHEDB_SELECTION_TEXT__", "#f4e9dc"},
-        {"__LITHEDB_ACCENT_BG__", "#d99a73"},
-        {"__LITHEDB_ACCENT_BG_HOVER__", "#c7855c"},
-        {"__LITHEDB_ACCENT_SOFT__", "#efc9a6"},
-        {"__LITHEDB_DISABLED_BG__", "#2a201a"},
-        {"__LITHEDB_DISABLED_TEXT__", "#7a6b5c"},
-        {"__LITHEDB_DISABLED_BORDER__", "#3a2e26"},
-        {"__LITHEDB_DISABLED_SELECTION_BG__", "#34291f"},
-        {"__LITHEDB_DISABLED_SELECTION_TEXT__", "#7a6b5c"},
-        {"__LITHEDB_PROGRESS_BG__", "#2e241e"},
-        {"__LITHEDB_EDITOR_BG__", "#221a15"},
-        {"__LITHEDB_EDITOR_ALT_BG__", "#261d17"},
-        {"__LITHEDB_HEADER_BG__", "#28201a"},
-        {"__LITHEDB_HEADER_HOVER_BG__", "#34291f"},
-        {"__LITHEDB_ABOUT_GRADIENT_START__", "#2e2218"},
-        {"__LITHEDB_ABOUT_GRADIENT_END__", "#241a13"},
-        {"__LITHEDB_ABOUT_BORDER__", "#4a3528"},
-        {"__LITHEDB_BADGE_BG__", "#4a3528"},
-        {"__LITHEDB_BADGE_TEXT__", "#efc9a6"},
-        {"__LITHEDB_BADGE_BORDER__", "#6b4a30"},
-        {"__LITHEDB_DANGER_TEXT__", "#f6a99a"},
-        {"__LITHEDB_CHECKBOX_BORDER__", "#6b5a4a"},
-        {"__LITHEDB_CHECKBOX_DISABLED_TEXT__", "#7a6b5c"},
-        {"__LITHEDB_SCROLLBAR_HANDLE__", "#5a4a3c"},
-        {"__LITHEDB_SCROLLBAR_HANDLE_HOVER__", "#7a6650"},
-        {"__LITHEDB_CORNER_HINT_BG__", "rgba(217, 154, 115, 0.22)"},
-        {"__LITHEDB_CORNER_HINT_BORDER__", "rgba(239, 201, 166, 0.4)"},
-        {"__LITHEDB_DANGER_BG__", "#ef4444"},
-        {"__LITHEDB_DANGER_BG_HOVER__", "#dc2626"},
-        {"__LITHEDB_DANGER_BANNER_BG__", "#3a1c1c"},
-        {"__LITHEDB_DANGER_BANNER_BORDER__", "#7f1d1d"},
-        {"__LITHEDB_DANGER_DISABLED_BG__", "#4a3a30"},
-        {"__LITHEDB_DANGER_DISABLED_TEXT__", "#7a6b5c"},
-        {"__LITHEDB_DANGER_TEXT_ON__", "#1c140d"},
-    };
-    return tokens;
-}
-
-QString apply_theme_tokens(const QString& stylesheet, const ThemeTokenMap& tokens)
-{
-    QString themed = stylesheet;
-    for (const auto& [token, value] : tokens) {
-        themed.replace(token, value, Qt::CaseSensitive);
-    }
-    return themed;
 }
 
 QString themed_stylesheet(bool dark)
@@ -240,7 +142,11 @@ QString themed_stylesheet(bool dark)
     if (baseStyle.isEmpty()) {
         return QString();
     }
-    return apply_theme_tokens(baseStyle, dark ? dark_theme_tokens() : light_theme_tokens());
+    auto themed = baseStyle;
+    for (const auto& token : Tokens) {
+        themed.replace(QString("__LITHEDB_%1__").arg(token.name), QString::fromLatin1(dark ? token.dark : token.light));
+    }
+    return themed;
 }
 
 } // namespace
@@ -336,7 +242,13 @@ void apply_theme_mode(ThemeMode mode)
 void initialize_application_theme(QApplication& app)
 {
     Q_UNUSED(app);
-    apply_theme_mode(current_theme_mode());
+    const auto saved = QSettings().value(lith_models::preferences::ThemeKey).toString();
+    apply_theme_mode(saved.isEmpty() ? current_theme_mode() : theme_mode_from_key(saved));
+}
+
+void save_theme_mode()
+{
+    QSettings().setValue(lith_models::preferences::ThemeKey, theme_mode_key(current_theme_mode()));
 }
 
 bool is_dark_mode()
@@ -346,6 +258,11 @@ bool is_dark_mode()
         return false;
     }
     return app->palette().color(QPalette::Window).lightness() < 128;
+}
+
+QColor token_color(const QString& name)
+{
+    return QColor(token_value(name, is_dark_mode()));
 }
 
 QStringList connection_colors()
@@ -373,7 +290,7 @@ QIcon connection_mark(const QString& color)
     painter.setRenderHint(QPainter::Antialiasing, true);
     painter.setPen(Qt::NoPen);
     painter.setBrush(fill);
-    painter.drawRoundedRect(QRectF(2, 2, 10, 10), 3, 3);
+    painter.drawEllipse(QRectF(2, 2, 10, 10));
     return QIcon(pixmap);
 }
 

@@ -1,5 +1,6 @@
 #include "preferences_dialog.h"
 
+#include "../models/preferences.h"
 #include "../theme.h"
 #include "../ui_helpers.h"
 
@@ -14,6 +15,8 @@
 #include <QFormLayout>
 #include <QPushButton>
 #include <QSettings>
+
+using namespace lith_models;
 
 PreferencesDialog::PreferencesDialog(QWidget* parent)
     : QDialog(parent)
@@ -50,14 +53,14 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     auto* card = lith_ui::create_dialog_card(appearanceGroup, cardLayout);
     cardLayout->setSpacing(12);
 
-    follow_system_ = new QRadioButton(tr("Follow system theme"), this);
-    follow_system_->setAccessibleName(tr("Follow system theme"));
+    follow_system_ = new QRadioButton(tr("Follow the system"), this);
+    follow_system_->setAccessibleName(tr("Follow the system"));
     follow_system_->setWhatsThis(tr("LitheDB will automatically match your operating system's appearance setting."));
-    force_light_ = new QRadioButton(tr("Force light mode"), this);
-    force_light_->setAccessibleName(tr("Force light mode"));
+    force_light_ = new QRadioButton(tr("Light"), this);
+    force_light_->setAccessibleName(tr("Light"));
     force_light_->setWhatsThis(tr("Always use the light theme regardless of system settings."));
-    force_dark_ = new QRadioButton(tr("Force dark mode"), this);
-    force_dark_->setAccessibleName(tr("Force dark mode"));
+    force_dark_ = new QRadioButton(tr("Dark"), this);
+    force_dark_->setAccessibleName(tr("Dark"));
     force_dark_->setWhatsThis(tr("Always use the dark theme regardless of system settings."));
 
     const auto currentMode = lith_theme::current_theme_mode();
@@ -99,17 +102,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
 
     page_size_combo_ = new QComboBox(this);
     page_size_combo_->setAccessibleName(tr("Page size selector"));
-    page_size_combo_->setWhatsThis(tr("Select how many rows to display per page when browsing table data. Larger values may use more memory."));
-    page_size_combo_->addItem(tr("25 rows"), 25);
-    page_size_combo_->addItem(tr("50 rows"), 50);
-    page_size_combo_->addItem(tr("100 rows"), 100);
-    page_size_combo_->addItem(tr("200 rows"), 200);
-    page_size_combo_->addItem(tr("500 rows"), 500);
-    behaviorLayout->addRow(tr("Page size:"), page_size_combo_);
+    page_size_combo_->setToolTip(tr("For tables that are opened from now on"));
+    for (const int size : preferences::PageSizes) {
+        page_size_combo_->addItem(tr("%1 rows").arg(size), size);
+    }
+    behaviorLayout->addRow(tr("Rows per page:"), page_size_combo_);
 
     confirm_close_tabs_ = new QCheckBox(tr("Confirm before closing tabs with unsaved content"), this);
     confirm_close_tabs_->setAccessibleName(tr("Confirm before closing tabs"));
-    confirm_close_tabs_->setWhatsThis(tr("Show a confirmation dialog when closing a query tab that contains SQL text."));
+    confirm_close_tabs_->setToolTip(
+        tr("Uncommitted changes and unsaved rows are always asked about"));
     behaviorLayout->addRow(confirm_close_tabs_);
 
     auto_connect_startup_ = new QCheckBox(tr("Auto-connect to last used connection on startup"), this);
@@ -178,22 +180,15 @@ bool PreferencesDialog::auto_connect_startup() const
 
 void PreferencesDialog::load_settings()
 {
-    QSettings settings;
-    
-    int pageSize = settings.value("behavior/pageSize", 100).toInt();
-    int index = page_size_combo_->findData(pageSize);
-    if (index >= 0) {
-        page_size_combo_->setCurrentIndex(index);
-    }
-    
-    confirm_close_tabs_->setChecked(settings.value("behavior/confirmCloseTabs", true).toBool());
-    auto_connect_startup_->setChecked(settings.value("behavior/autoConnectStartup", false).toBool());
+    page_size_combo_->setCurrentIndex(page_size_combo_->findData(preferences::page_size()));
+    confirm_close_tabs_->setChecked(preferences::confirm_close_tabs());
+    auto_connect_startup_->setChecked(preferences::auto_connect());
 }
 
 void PreferencesDialog::save_settings()
 {
     QSettings settings;
-    settings.setValue("behavior/pageSize", selected_page_size());
-    settings.setValue("behavior/confirmCloseTabs", confirm_close_tabs());
-    settings.setValue("behavior/autoConnectStartup", auto_connect_startup());
+    settings.setValue(preferences::PageSizeKey, selected_page_size());
+    settings.setValue(preferences::ConfirmCloseTabsKey, confirm_close_tabs());
+    settings.setValue(preferences::AutoConnectKey, auto_connect_startup());
 }

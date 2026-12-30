@@ -1,273 +1,142 @@
 #include "ui_helpers.h"
 
-#include <QApplication>
-#include <QFrame>
+#include <QCoreApplication>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
-#include <QStackedWidget>
 #include <QStyle>
 #include <QToolButton>
 #include <QVBoxLayout>
-#include <QWidget>
-#include <QComboBox>
 
 namespace lith_ui {
+namespace {
 
-QIcon themed_icon(const QString& name, QStyle::StandardPixmap fallback)
+QPushButton* make_styled_button(const QString& text, const QString& iconName, IconTone tone, QWidget* parent)
 {
-    auto icon = QIcon::fromTheme(name);
-    if (!icon.isNull()) {
-        return icon;
-    }
-    return QApplication::style()->standardIcon(fallback);
-}
-
-QToolButton* make_flat_icon_button(
-    const QString& iconName,
-    QStyle::StandardPixmap fallback,
-    const QString& tooltip,
-    const QString& text
-)
-{
-    auto* button = new QToolButton;
-    button->setIcon(themed_icon(iconName, fallback));
-    button->setToolTip(tooltip);
-    button->setObjectName("flatToolButton");
-    if (text.isEmpty()) {
-        button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    } else {
-        button->setText(text);
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    auto* button = new QPushButton(text, parent);
+    if (!iconName.isEmpty()) {
+        button->setIcon(icon(iconName, tone));
     }
     return button;
 }
 
-QToolButton* make_segmented_icon_button(
-    const QString& iconName,
-    QStyle::StandardPixmap fallback,
-    const QString& tooltip
-)
+QVBoxLayout* make_centered_page(QWidget*& page)
 {
-    auto* button = new QToolButton;
-    button->setIcon(themed_icon(iconName, fallback));
-    button->setToolTip(tooltip);
-    button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    button->setObjectName("segmentedButton");
+    page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(20, 20, 20, 20);
+    layout->setSpacing(8);
+    layout->addStretch(1);
+    return layout;
+}
+
+void add_state_text(QVBoxLayout* layout, const QString& title, const QString& description)
+{
+    for (const auto& [text, role] : {std::pair(title, "placeholderTitle"), std::pair(description, "placeholderDescription")}) {
+        auto* label = new QLabel(text);
+        label->setObjectName(role);
+        label->setWordWrap(true);
+        label->setAlignment(Qt::AlignHCenter);
+        layout->addWidget(label);
+    }
+    layout->addStretch(1);
+}
+
+} // namespace
+
+QWidget* make_row(const QString& role, QHBoxLayout*& layout, QWidget* parent)
+{
+    auto* row = new QWidget(parent);
+    row->setObjectName(role);
+    row->setAttribute(Qt::WA_StyledBackground);
+    row->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    layout = new QHBoxLayout(row);
+    layout->setContentsMargins(12, 7, 12, 7);
+    layout->setSpacing(8);
+    return row;
+}
+
+QToolButton* make_icon_button(const QString& iconName, const QString& name, QWidget* parent)
+{
+    auto* button = new QToolButton(parent);
+    button->setObjectName("flatButton");
+    button->setIcon(icon(iconName));
+    button->setIconSize(QSize(16, 16));
+    button->setToolTip(name);
+    button->setAccessibleName(name);
+    button->setFocusPolicy(Qt::TabFocus);
     return button;
 }
 
-QPushButton* make_pill_button(
-    const QString& text,
-    const QString& iconName,
-    QStyle::StandardPixmap fallback,
-    const QString& objectName,
-    const QString& tooltip
-)
+QPushButton* make_button(const QString& text, const QString& iconName, QWidget* parent)
 {
-    auto* button = new QPushButton(text);
-    button->setIcon(themed_icon(iconName, fallback));
-    button->setToolTip(tooltip);
-    button->setObjectName(objectName);
+    return make_styled_button(text, iconName, IconTone::Normal, parent);
+}
+
+QPushButton* make_flat_button(const QString& text, const QString& iconName, QWidget* parent)
+{
+    auto* button = make_styled_button(text, iconName, IconTone::Normal, parent);
+    button->setObjectName("flatButton");
     return button;
+}
+
+QPushButton* make_primary_button(const QString& text, const QString& iconName, QWidget* parent)
+{
+    auto* button = make_styled_button(text, iconName, IconTone::OnAccent, parent);
+    button->setObjectName("primaryButton");
+    return button;
+}
+
+void set_role(QWidget* widget, const QString& role)
+{
+    widget->setObjectName(role);
+    widget->style()->unpolish(widget);
+    widget->style()->polish(widget);
+}
+
+QLabel* make_read_only_chip(QWidget* parent)
+{
+    auto* chip = new QLabel(QCoreApplication::translate("lith_ui", "Read-only"), parent);
+    chip->setObjectName("readOnlyChip");
+    chip->setToolTip(QCoreApplication::translate("lith_ui", "This connection refuses every change"));
+    chip->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    return chip;
 }
 
 QWidget* create_dialog_card(QWidget* parent, QVBoxLayout*& cardLayout)
 {
     auto* card = new QWidget(parent);
-    card->setObjectName("dialogCard");
     cardLayout = new QVBoxLayout(card);
-    cardLayout->setContentsMargins(16, 16, 16, 16);
-    cardLayout->setSpacing(10);
+    cardLayout->setContentsMargins(0, 0, 0, 0);
+    cardLayout->setSpacing(8);
     return card;
 }
 
 QWidget* make_loading_state(const QString& title, const QString& description)
 {
-    auto* page = new QWidget;
-    auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(24, 24, 24, 24);
-    layout->setSpacing(10);
-
-    auto* titleLabel = new QLabel(title);
-    titleLabel->setObjectName("placeholderTitle");
-    titleLabel->setWordWrap(true);
-    titleLabel->setAlignment(Qt::AlignHCenter);
-    auto* descriptionLabel = new QLabel(description);
-    descriptionLabel->setWordWrap(true);
-    descriptionLabel->setObjectName("placeholderDescription");
-    descriptionLabel->setAlignment(Qt::AlignHCenter);
+    QWidget* page = nullptr;
+    auto* layout = make_centered_page(page);
     auto* progress = new QProgressBar;
     progress->setRange(0, 0);
     progress->setTextVisible(false);
-    progress->setFixedWidth(220);
-    progress->setObjectName("inlineSpinner");
-
-    layout->addStretch(1);
+    progress->setFixedWidth(160);
     layout->addWidget(progress, 0, Qt::AlignHCenter);
-    layout->addWidget(titleLabel);
-    layout->addWidget(descriptionLabel);
-    layout->addStretch(1);
-
+    add_state_text(layout, title, description);
     return page;
 }
 
-QWidget* make_empty_state(
-    const QString& title,
-    const QString& description,
-    const QString& iconName,
-    QStyle::StandardPixmap fallback
-)
+QWidget* make_empty_state(const QString& title, const QString& description, const QString& iconName)
 {
-    auto* page = new QWidget;
-    auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(24, 24, 24, 24);
-    layout->setSpacing(10);
-
-    auto* iconLabel = new QLabel;
-    iconLabel->setPixmap(themed_icon(iconName, fallback).pixmap(28, 28));
-    iconLabel->setAlignment(Qt::AlignCenter);
-
-    auto* titleLabel = new QLabel(title);
-    titleLabel->setObjectName("placeholderTitle");
-    titleLabel->setWordWrap(true);
-    titleLabel->setAlignment(Qt::AlignHCenter);
-    auto* descriptionLabel = new QLabel(description);
-    descriptionLabel->setWordWrap(true);
-    descriptionLabel->setObjectName("placeholderDescription");
-    descriptionLabel->setAlignment(Qt::AlignHCenter);
-
-    layout->addStretch(1);
-    layout->addWidget(iconLabel, 0, Qt::AlignHCenter);
-    layout->addWidget(titleLabel);
-    layout->addWidget(descriptionLabel);
-    layout->addStretch(1);
-
-    return page;
-}
-
-QWidget* make_sidebar_header(const QString& title)
-{
-    auto* container = new QWidget;
-    auto* layout = new QHBoxLayout(container);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(8);
-
-    auto* label = new QLabel(title);
-    label->setObjectName("sectionTitle");
-
-    auto* refresh = make_flat_icon_button(
-        "view-refresh-symbolic",
-        QStyle::SP_BrowserReload,
-        "Refresh Schema (Ctrl+R)"
-    );
-    refresh->setProperty("sidebarRefreshSchemaButton", true);
-
-    layout->addWidget(label);
-    layout->addStretch(1);
-    layout->addWidget(refresh);
-
-    return container;
-}
-
-QWidget* make_panel_button_row()
-{
-    auto* row = new QWidget;
-    auto* layout = new QHBoxLayout(row);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(0);
-
-    auto* addButton = make_segmented_icon_button(
-        "list-add-symbolic",
-        QStyle::SP_FileDialogNewFolder,
-        "Add Connection"
-    );
-    addButton->setProperty("sidebarAddConnectionButton", true);
-    layout->addWidget(addButton);
-
-    auto* editButton = make_segmented_icon_button(
-        "document-edit-symbolic",
-        QStyle::SP_FileDialogDetailedView,
-        "Edit Connection"
-    );
-    editButton->setProperty("sidebarEditConnectionButton", true);
-    editButton->setEnabled(false);
-    layout->addWidget(editButton);
-
-    auto* deleteButton = make_segmented_icon_button(
-        "user-trash-symbolic",
-        QStyle::SP_TrashIcon,
-        "Delete Connection"
-    );
-    deleteButton->setProperty("sidebarDeleteConnectionButton", true);
-    deleteButton->setEnabled(false);
-    layout->addWidget(deleteButton);
-
-    return row;
-}
-
-QWidget* make_link_row()
-{
-    auto* row = new QWidget;
-    auto* layout = new QHBoxLayout(row);
-    layout->setContentsMargins(0, 0, 0, 0);
-    layout->setSpacing(8);
-
-    auto* connect = make_pill_button(
-        "Connect",
-        "network-transmit-receive-symbolic",
-        QStyle::SP_DialogApplyButton,
-        "accentPillButton",
-        "Connect to selected"
-    );
-    connect->setProperty("sidebarConnectButton", true);
-    auto* disconnect = make_pill_button(
-        "Disconnect",
-        "network-offline-symbolic",
-        QStyle::SP_DialogCancelButton,
-        "pillButton",
-        "Disconnect active connection"
-    );
-    disconnect->setProperty("sidebarDisconnectButton", true);
-    disconnect->setEnabled(false);
-
-    layout->addWidget(connect);
-    layout->addWidget(disconnect);
-
-    return row;
-}
-
-QWidget* make_toolbar_separator()
-{
-    auto* line = new QFrame;
-    line->setFrameShape(QFrame::VLine);
-    line->setObjectName("toolbarSeparator");
-    return line;
-}
-
-QWidget* make_placeholder_page(const QString& title, const QString& description)
-{
-    auto* page = new QWidget;
-    auto* layout = new QVBoxLayout(page);
-    layout->setContentsMargins(24, 24, 24, 24);
-    layout->setSpacing(8);
-
-    auto* titleLabel = new QLabel(title);
-    titleLabel->setObjectName("placeholderTitle");
-    titleLabel->setWordWrap(true);
-    titleLabel->setAlignment(Qt::AlignHCenter);
-    auto* descriptionLabel = new QLabel(description);
-    descriptionLabel->setWordWrap(true);
-    descriptionLabel->setObjectName("placeholderDescription");
-    descriptionLabel->setAlignment(Qt::AlignHCenter);
-
-    layout->addStretch(1);
-    layout->addWidget(titleLabel);
-    layout->addWidget(descriptionLabel);
-    layout->addStretch(1);
-
+    QWidget* page = nullptr;
+    auto* layout = make_centered_page(page);
+    if (!iconName.isEmpty()) {
+        // A pixmap does not follow the theme, so its color has to work on both.
+        auto* picture = new QLabel;
+        picture->setPixmap(icon(iconName, QColor("#8b8880")).pixmap(28, 28));
+        layout->addWidget(picture, 0, Qt::AlignHCenter);
+    }
+    add_state_text(layout, title, description);
     return page;
 }
 

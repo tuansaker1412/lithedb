@@ -18,6 +18,8 @@ class TableStructureWidget : public QWidget
 public:
     explicit TableStructureWidget(QWidget* parent = nullptr);
 
+    /// Makes every column of the grids wide enough for its text.
+    void fit_columns();
     QTableView* columns_grid() const;
     QStandardItemModel* structure_model() const;
     QStandardItemModel* foreign_key_model() const;

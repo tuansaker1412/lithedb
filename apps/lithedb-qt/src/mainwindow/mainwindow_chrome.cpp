@@ -1,6 +1,9 @@
 #include "../mainwindow.h"
 
+#include "../components/notice_bar.h"
+#include "../components/query/query_editor_tab_widget.h"
 #include "../components/sidebar/connection_sidebar_widget.h"
+#include "../components/welcome_widget.h"
 #include "../dialogs/about_dialog.h"
 #include "../dialogs/preferences_dialog.h"
 #include "../dialogs/shortcuts_dialog.h"
@@ -11,15 +14,11 @@
 #include "../models/connection_tree_roles.h"
 
 #include <QAction>
-#include <QApplication>
-#include <QCoreApplication>
 #include <QCursor>
-#include <QDialog>
-#include <QDialogButtonBox>
 #include <QEvent>
-#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QHoverEvent>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -27,18 +26,11 @@
 #include <QMouseEvent>
 #include <QPoint>
 #include <QProgressBar>
-#include <QPushButton>
-#include <QRadioButton>
-#include <QShortcut>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QStandardItem>
-#include <QStandardItemModel>
 #include <QStatusBar>
-#include <QStyle>
 #include <QTabBar>
-#include <QTableView>
-#include <QToolBar>
 #include <QToolButton>
 #include <QTreeView>
 #include <QVBoxLayout>
@@ -48,6 +40,12 @@
 
 using namespace lith_mainwindow;
 using namespace lith_models;
+
+namespace {
+
+constexpr int SplitterWidth = 5;
+
+} // namespace
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
@@ -147,19 +145,12 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
         }
     }
 
-    if ((watched == data_tabs_->tabBar() || watched == query_tabs_->tabBar()) && event->type() == QEvent::MouseButtonRelease) {
-        auto* mouse = static_cast<QMouseEvent*>(event);
-        if (mouse->button() == Qt::MiddleButton) {
-            auto* tabBar = qobject_cast<QTabBar*>(watched);
-            const int index = tabBar ? tabBar->tabAt(mouse->pos()) : -1;
-            if (index >= 0) {
-                if (watched == data_tabs_->tabBar()) {
-                    close_data_tab(index);
-                } else {
-                    remove_query_tab_page(query_tabs_->widget(index));
-                }
-                return true;
-            }
+    if (watched == tabs_->tabBar() && event->type() == QEvent::MouseButtonRelease) {
+        const auto* mouse = static_cast<QMouseEvent*>(event);
+        const int index = tabs_->tabBar()->tabAt(mouse->position().toPoint());
+        if (mouse->button() == Qt::MiddleButton && index >= 0) {
+            close_tab(index);
+            return true;
         }
     }
 
@@ -190,7 +181,7 @@ void MainWindow::install_splitter_resize_cursors()
             continue;
         }
 
-        splitter->setHandleWidth(6);
+        splitter->setHandleWidth(SplitterWidth);
         for (int index = 1; index < splitter->count(); ++index) {
             auto* handle = splitter->handle(index);
             if (!handle) {
@@ -201,11 +192,6 @@ void MainWindow::install_splitter_resize_cursors()
                 ? Qt::SizeHorCursor
                 : Qt::SizeVerCursor;
             handle->setCursor(cursor);
-            handle->setToolTip(
-                splitter->orientation() == Qt::Horizontal
-                    ? "Drag to resize panels horizontally"
-                    : "Drag to resize panels vertically"
-            );
         }
     }
 }
@@ -323,94 +309,69 @@ bool MainWindow::start_window_resize(Qt::Edges edges)
     return windowHandle()->startSystemResize(edges);
 }
 
-void MainWindow::build_toolbar()
+void MainWindow::build_menus()
 {
-    toolbar_ = addToolBar("Main");
-    toolbar_->setMovable(true);
-    toolbar_->setFloatable(true);
-    toolbar_->setObjectName("topToolbar");
-    toolbar_->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    toolbar_->setIconSize(QSize(24, 24));
-
-    auto* title = new QLabel("LitheDB");
-    title->setObjectName("windowTitle");
-    toolbar_->addWidget(title);
-    auto* spacer = new QWidget;
-    spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    toolbar_->addWidget(spacer);
-
-    auto* newQueryAction = new QAction(lith_ui::themed_icon("tab-new-symbolic", QStyle::SP_FileIcon), "New Query Tab", this);
+    auto* newQueryAction = new QAction(tr("New Query Tab"), this);
     newQueryAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_T));
     newQueryAction->setShortcutContext(Qt::WindowShortcut);
-    newQueryAction->setToolTip("New Query Tab (Ctrl+T)");
     addAction(newQueryAction);
 
-    auto* closeQueryAction = new QAction("Close Query Tab", this);
+    auto* closeQueryAction = new QAction(tr("Close Tab"), this);
     closeQueryAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_W));
     closeQueryAction->setShortcutContext(Qt::WindowShortcut);
     addAction(closeQueryAction);
 
-    auto* newConnectionAction = new QAction("New Connection", this);
+    auto* newConnectionAction = new QAction(tr("New Connection..."), this);
     newConnectionAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_C));
     newConnectionAction->setShortcutContext(Qt::WindowShortcut);
     addAction(newConnectionAction);
 
-    auto* manageConnectionsAction = new QAction("Manage Connections", this);
+    auto* manageConnectionsAction = new QAction(tr("Edit Connection..."), this);
     addAction(manageConnectionsAction);
-    auto* newDatabaseAction = new QAction("New Database...", this);
+    auto* newDatabaseAction = new QAction(tr("New Database..."), this);
     newDatabaseAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_N));
     newDatabaseAction->setShortcutContext(Qt::WindowShortcut);
     addAction(newDatabaseAction);
-    auto* dropDatabaseAction = new QAction("Drop Database...", this);
+    auto* dropDatabaseAction = new QAction(tr("Drop Database..."), this);
     dropDatabaseAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
     dropDatabaseAction->setShortcutContext(Qt::WindowShortcut);
     addAction(dropDatabaseAction);
 
-    auto* refreshSchemaAction = new QAction("Refresh Schema", this);
+    auto* refreshSchemaAction = new QAction(tr("Refresh Schema"), this);
     refreshSchemaAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
     refreshSchemaAction->setShortcutContext(Qt::WindowShortcut);
     addAction(refreshSchemaAction);
 
-    auto* reloadTableAction = new QAction("Reload Active Table", this);
+    auto* reloadTableAction = new QAction(tr("Reload Active Table"), this);
     reloadTableAction->setShortcut(QKeySequence(Qt::Key_F5));
     reloadTableAction->setShortcutContext(Qt::WindowShortcut);
     addAction(reloadTableAction);
 
-    auto* focusFilterAction = new QAction("Focus Sidebar Filter", this);
+    auto* focusFilterAction = new QAction(tr("Find Table"), this);
     focusFilterAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F));
     focusFilterAction->setShortcutContext(Qt::WindowShortcut);
     addAction(focusFilterAction);
     connect(focusFilterAction, &QAction::triggered, this, [this]() {
-        if (sidebar_ && sidebar_->filter_edit()) {
-            sidebar_->filter_edit()->setVisible(true);
-            sidebar_->filter_edit()->setFocus();
-            sidebar_->filter_edit()->selectAll();
-        } else if (sidebar_) {
-            sidebar_->setFocus();
-        }
+        sidebar_->filter_edit()->setFocus();
+        sidebar_->filter_edit()->selectAll();
     });
 
-    auto* preferencesAction = new QAction("Preferences", this);
+    auto* preferencesAction = new QAction(tr("Preferences"), this);
     addAction(preferencesAction);
 
-    auto* shortcutsAction = new QAction("Keyboard Shortcuts", this);
+    auto* shortcutsAction = new QAction(tr("Keyboard Shortcuts"), this);
     shortcutsAction->setShortcut(QKeySequence(Qt::Key_F1));
     shortcutsAction->setShortcutContext(Qt::WindowShortcut);
     addAction(shortcutsAction);
 
-    auto* aboutAction = new QAction("About", this);
+    auto* aboutAction = new QAction(tr("About"), this);
     addAction(aboutAction);
 
-    auto* quitAction = new QAction("Quit", this);
+    auto* quitAction = new QAction(tr("Quit"), this);
     quitAction->setShortcut(QKeySequence::Quit);
     addAction(quitAction);
 
-    auto* newQueryButton = new QToolButton(this);
-    newQueryButton->setDefaultAction(newQueryAction);
-    newQueryButton->setAutoRaise(true);
-    toolbar_->addWidget(newQueryButton);
-
-    auto* fileMenu = menuBar()->addMenu("&File");
+    auto* fileMenu = menuBar()->addMenu(tr("&File"));
     fileMenu->addAction(newConnectionAction);
     fileMenu->addAction(manageConnectionsAction);
     fileMenu->addSeparator();
@@ -419,19 +380,20 @@ void MainWindow::build_toolbar()
     fileMenu->addSeparator();
     fileMenu->addAction(quitAction);
 
-    auto* databaseMenu = menuBar()->addMenu("&Database");
+    auto* databaseMenu = menuBar()->addMenu(tr("&Database"));
     databaseMenu->addAction(newDatabaseAction);
     databaseMenu->addAction(dropDatabaseAction);
 
     build_query_menu();
 
-    auto* viewMenu = menuBar()->addMenu("&View");
+    auto* viewMenu = menuBar()->addMenu(tr("&View"));
     viewMenu->addAction(refreshSchemaAction);
     viewMenu->addAction(reloadTableAction);
+    viewMenu->addAction(focusFilterAction);
     viewMenu->addSeparator();
     viewMenu->addAction(preferencesAction);
 
-    auto* helpMenu = menuBar()->addMenu("&Help");
+    auto* helpMenu = menuBar()->addMenu(tr("&Help"));
     helpMenu->addAction(shortcutsAction);
     helpMenu->addAction(aboutAction);
 
@@ -460,125 +422,116 @@ void MainWindow::build_toolbar()
     connect(aboutAction, &QAction::triggered, this, [this]() { show_about_dialog(); });
     connect(quitAction, &QAction::triggered, this, [this]() { close(); });
     connect(newQueryAction, &QAction::triggered, this, [this]() { create_query_tab(); });
-    connect(closeQueryAction, &QAction::triggered, this, [this]() { close_active_query_tab(); });
-
-    auto* headerMenu = new QMenu(this);
-    headerMenu->addAction(newConnectionAction);
-    headerMenu->addAction(newDatabaseAction);
-    headerMenu->addAction(dropDatabaseAction);
-    headerMenu->addAction(manageConnectionsAction);
-    headerMenu->addSeparator();
-    headerMenu->addAction(refreshSchemaAction);
-    headerMenu->addAction(preferencesAction);
-    headerMenu->addSeparator();
-    headerMenu->addAction(shortcutsAction);
-    headerMenu->addAction(aboutAction);
-
-    auto* menuButton = new QToolButton(this);
-    menuButton->setIcon(lith_ui::themed_icon("open-menu-symbolic", QStyle::SP_TitleBarMenuButton));
-    menuButton->setToolTip("Main Menu");
-    menuButton->setAutoRaise(true);
-    menuButton->setPopupMode(QToolButton::InstantPopup);
-    menuButton->setMenu(headerMenu);
-    toolbar_->addWidget(menuButton);
+    connect(closeQueryAction, &QAction::triggered, this, [this]() { close_tab(tabs_->currentIndex()); });
 }
 
 void MainWindow::build_central_layout()
 {
-    auto* central = new QWidget;
-    auto* rootLayout = new QVBoxLayout(central);
-    rootLayout->setContentsMargins(0, 0, 0, 0);
-    rootLayout->setSpacing(0);
-
-    main_splitter_ = new QSplitter(Qt::Horizontal, central);
-    query_result_splitter_ = new QSplitter(Qt::Vertical, main_splitter_);
-
+    main_splitter_ = new QSplitter(Qt::Horizontal, this);
+    main_splitter_->setObjectName("mainSplitter");
     sidebar_ = new ConnectionSidebarWidget(main_splitter_);
     sidebar_->setMinimumWidth(MinSidebarWidth);
 
-    query_stack_ = new QStackedWidget(query_result_splitter_);
-    query_tabs_ = new QTabWidget;
-    query_tabs_->setDocumentMode(true);
-    query_tabs_->setTabsClosable(true);
-    query_tabs_->setUsesScrollButtons(true);
-    query_tabs_->tabBar()->setMovable(true);
-    query_stack_->addWidget(
-        lith_ui::make_placeholder_page(
-            "No query tabs open",
-            "Create a new query tab to write and run SQL against a saved connection."
-        )
-    );
-    query_stack_->addWidget(query_tabs_);
+    auto* workspace = new QWidget(main_splitter_);
+    workspace->setMinimumWidth(MinWorkspaceWidth);
+    auto* layout = new QVBoxLayout(workspace);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+    notice_ = new NoticeBar(workspace);
+    welcome_ = new WelcomeWidget(workspace);
+    tabs_ = new QTabWidget(workspace);
+    tabs_->setObjectName("workspaceTabs");
+    tabs_->setAttribute(Qt::WA_StyledBackground);
+    tabs_->setTabsClosable(true);
+    tabs_->setUsesScrollButtons(true);
+    tabs_->setElideMode(Qt::ElideNone);
+    tabs_->setIconSize(QSize(16, 16));
+    tabs_->tabBar()->setMovable(true);
+    tabs_->tabBar()->setDrawBase(false);
+    tabs_->tabBar()->setAccessibleName(tr("Open tabs"));
+    auto* add = lith_ui::make_icon_button("plus", tr("New Query Tab (Ctrl+T)"), tabs_);
+    tabs_->setCornerWidget(add, Qt::TopRightCorner);
+    connect(add, &QToolButton::clicked, this, [this]() { create_query_tab(); });
+    workspace_stack_ = new QStackedWidget(workspace);
+    workspace_stack_->addWidget(welcome_);
+    workspace_stack_->addWidget(tabs_);
+    layout->addWidget(notice_);
+    layout->addWidget(workspace_stack_, 1);
 
-    data_stack_ = new QStackedWidget(query_result_splitter_);
-    data_stack_->setMinimumHeight(MinResultPaneHeight);
-    data_tabs_ = new QTabWidget;
-    data_tabs_->setDocumentMode(true);
-    data_tabs_->setTabsClosable(true);
-    data_tabs_->setUsesScrollButtons(true);
-    data_stack_->addWidget(
-        lith_ui::make_placeholder_page(
-            "Open a table to browse its data",
-            "Pick a table in the sidebar, or run a query above to see results here."
-        )
-    );
-    data_stack_->addWidget(data_tabs_);
-
-    query_stack_->setMinimumWidth(MinWorkspaceWidth);
-    data_stack_->setMinimumWidth(MinWorkspaceWidth);
-
-    main_splitter_->insertWidget(0, sidebar_);
-    main_splitter_->insertWidget(1, query_result_splitter_);
-
+    main_splitter_->addWidget(sidebar_);
+    main_splitter_->addWidget(workspace);
     main_splitter_->setChildrenCollapsible(false);
-    main_splitter_->setCollapsible(0, false);
-    main_splitter_->setCollapsible(1, false);
-    query_result_splitter_->setChildrenCollapsible(false);
-    query_result_splitter_->setCollapsible(0, false);
-    query_result_splitter_->setCollapsible(1, false);
-
     main_splitter_->setStretchFactor(0, 0);
     main_splitter_->setStretchFactor(1, 1);
-    query_result_splitter_->setStretchFactor(0, 1);
-    query_result_splitter_->setStretchFactor(1, 2);
-    main_splitter_->setSizes({260, 940});
-    query_result_splitter_->setSizes({360, 440});
-
-    rootLayout->addWidget(main_splitter_, 1);
-    setCentralWidget(central);
+    main_splitter_->setSizes({250, 950});
+    setCentralWidget(main_splitter_);
 }
 
-void MainWindow::seed_query_tabs()
+void MainWindow::seed_tabs()
 {
-    connect(query_tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
-        if (index < 0 || index >= query_tabs_->count()) {
-            return;
-        }
-        remove_query_tab_page(query_tabs_->widget(index));
-    });
-    connect(query_tabs_->tabBar(), &QTabBar::tabMoved, this, [this](int from, int to) {
-        reorder_query_tabs(from, to);
-    });
-    query_tabs_->tabBar()->installEventFilter(this);
-    update_query_editor_visibility();
-}
-
-void MainWindow::seed_data_tabs()
-{
-    data_stack_->setCurrentIndex(0);
-    connect(data_tabs_, &QTabWidget::currentChanged, this, [this](int index) {
-        if (index < 0 || index >= data_tabs_->count()) {
-            return;
-        }
+    connect(tabs_, &QTabWidget::tabCloseRequested, this, &MainWindow::close_tab);
+    connect(tabs_->tabBar(), &QTabBar::tabMoved, this, [this]() { schedule_workspace_save(); });
+    connect(tabs_, &QTabWidget::currentChanged, this, [this]() {
         sync_current_table_page();
+        if (auto* tab = current_query_tab()) {
+            last_query_tab_ = tab;
+        }
     });
+    tabs_->tabBar()->installEventFilter(this);
+    connect(welcome_, &WelcomeWidget::newQueryRequested, this, [this]() { create_query_tab(); });
+    connect(welcome_, &WelcomeWidget::connectionRequested, sidebar_, &ConnectionSidebarWidget::open_connection);
+    connect(welcome_, &WelcomeWidget::newConnectionRequested, this, [this](const QString& driver) {
+        open_connection_dialog(QString(), driver);
+    });
+    update_workspace();
+}
+
+void MainWindow::update_workspace()
+{
+    workspace_stack_->setCurrentWidget(tabs_->count() > 0 ? static_cast<QWidget*>(tabs_) : welcome_);
+}
+
+void MainWindow::close_tab(int index)
+{
+    auto* page = tabs_->widget(index);
+    if (query_tab_for_page(page)) {
+        remove_query_tab_page(page);
+    } else {
+        close_data_tab(index);
+    }
+}
+
+void MainWindow::show_welcome_connections()
+{
+    QList<WelcomeWidget::Connection> connections;
+    for (const auto* item : connection_items()) {
+        const auto settings = item->data(RoleSettings).toJsonObject();
+        const auto options = settings.value("options").toObject();
+        const auto driver = settings.value("driver").toString();
+        const auto place = driver == "SQLite"
+            ? settings.value("database").toString()
+            : QString("%1:%2").arg(settings.value("host").toString()).arg(settings.value("port").toInt());
+        connections.append({
+            item->data(RoleConnectionId).toString(),
+            item->data(RoleBaseName).toString(),
+            tr("%1, %2").arg(driver, place),
+            item->icon(),
+            options.value("read_only").toBool(),
+        });
+    }
+    welcome_->set_connections(connections);
+}
+
+void MainWindow::show_notice(const QString& title, const QString& text)
+{
+    notice_->show_message(title, text.trimmed());
 }
 
 void MainWindow::refresh_schema()
 {
     if (connected_connection_ids_.isEmpty()) {
         load_connections();
-        status_label_->setText("Connections refreshed. Select one and click Connect.");
+        status_label_->setText(tr("Connections refreshed"));
         return;
     }
 
@@ -592,11 +545,12 @@ void MainWindow::show_preferences_dialog()
     PreferencesDialog dialog(this);
     connect(&dialog, &PreferencesDialog::theme_mode_changed, this, [this](lith_theme::ThemeMode mode) {
         lith_theme::apply_theme_mode(mode);
+        lith_theme::save_theme_mode();
         status_label_->setText(
             mode == lith_theme::ThemeMode::FollowSystem
-                ? "Theme now follows the system appearance"
-                : mode == lith_theme::ThemeMode::ForceLight ? "Forced light theme enabled"
-                                                            : "Forced dark theme enabled"
+                ? tr("The theme follows the system")
+                : mode == lith_theme::ThemeMode::ForceLight ? tr("Light theme")
+                                                            : tr("Dark theme")
         );
     });
     dialog.exec();

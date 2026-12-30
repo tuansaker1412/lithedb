@@ -16,11 +16,13 @@ apps/lithedb-qt/              # Production frontend (Qt 6 Widgets, C++17)
 ├── src/
 │   ├── mainwindow.*          # Shell and composition root only
 │   ├── mainwindow/           # Action flow and bridge calls: chrome, connections, schema, query, editor, table, data, shared
-│   ├── components/           # Views: query/, sidebar/, table/
+│   ├── components/           # Views: query/, sidebar/, table/, welcome page, notice bar
 │   ├── dialogs/              # About, preferences, shortcuts, databases, schema changes, SQL preview, filters, import/export
 │   ├── models/               # Shared models, roles, and tab state
 │   ├── bridge_client.*       # Persistent IPC client for the bridge daemon
 │   ├── bridge_utils.*        # Bridge binary lookup
+│   ├── icons.*               # The icons of the app, drawn in code
+│   ├── ui_helpers.*          # Standard buttons, bars and empty states
 │   └── theme.*               # Theme tokens (theme.cpp) and stylesheet (theme.qss)
 └── packaging/                # linux/, macos/, windows/
 crates/
@@ -51,6 +53,8 @@ scripts/                      # build-run-qt.sh for Qt; the other scripts are le
 - **Values:** PostgreSQL and MySQL results use the text protocol, so the server formats every type. Do not decode result values by type.
 - **SQL text:** `sql_text.rs` splits and formats SQL per engine. The editor asks the bridge (`split-sql`, `format-sql`) instead of parsing statements in C++.
 - **Statements run once:** Never retry user SQL automatically, and never ignore a failed database switch.
+- **Tabs:** `tabs_` holds SQL tabs and table tabs side by side. The results of a query live in the `QueryResultsPane` of its own tab.
+- **Sidebar:** The tree model holds every connection, but the view is rooted at one schema (`setRootIndex`). Commands still work on the current item of the tree.
 - **Results:** Query and table data are shown through `ResultTableModel`, not per-cell items.
 
 **Rules:**
@@ -115,7 +119,10 @@ CI runs the format check, the bridge check, these tests, and Qt builds on Linux,
 - `PascalCase` for classes, `snake_case` for files and methods, trailing underscore for members (`process_`)
 - Give widgets a Qt parent so ownership is clear
 - Add each new source file to `CMakeLists.txt`
-- Take colors from the theme tokens instead of hardcoding them, and check both light and dark themes
+- Take colors from the theme tokens (`token_color` in C++) instead of hardcoding them, and check both light and dark themes
+- Use `lith_ui::icon` and the button helpers of `ui_helpers.h`; do not use icons of the system
+- Wrap every text for the user in `tr()`
+- Report problems with `show_notice`; use `QMessageBox` only when the user has to decide something
 - Set accessible names on interactive widgets
 
 ## Testing Guidelines

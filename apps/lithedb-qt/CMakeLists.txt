@@ -47,10 +47,14 @@ qt_add_executable(lithedb-qt
     src/bridge_client.h
     src/bridge_utils.cpp
     src/bridge_utils.h
+    src/components/notice_bar.cpp
+    src/components/notice_bar.h
     src/components/query/find_replace_bar.cpp
     src/components/query/find_replace_bar.h
     src/components/query/query_editor_tab_widget.cpp
     src/components/query/query_editor_tab_widget.h
+    src/components/query/query_results_pane.cpp
+    src/components/query/query_results_pane.h
     src/components/query/script_log_widget.cpp
     src/components/query/script_log_widget.h
     src/components/query/sql_editor.cpp
@@ -69,6 +73,10 @@ qt_add_executable(lithedb-qt
     src/components/table/table_page_widget.h
     src/components/table/table_structure_widget.cpp
     src/components/table/table_structure_widget.h
+    src/components/table/typed_header_view.cpp
+    src/components/table/typed_header_view.h
+    src/components/welcome_widget.cpp
+    src/components/welcome_widget.h
     src/dialogs/about_dialog.cpp
     src/dialogs/about_dialog.h
     src/dialogs/column_dialog.cpp
@@ -103,6 +111,8 @@ qt_add_executable(lithedb-qt
     src/dialogs/create_database_dialog.h
     src/dialogs/drop_database_dialog.cpp
     src/dialogs/drop_database_dialog.h
+    src/icons.cpp
+    src/icons.h
     src/main.cpp
     src/mainwindow/mainwindow_chrome.cpp
     src/mainwindow/mainwindow_connections.cpp
@@ -116,6 +126,7 @@ qt_add_executable(lithedb-qt
     src/mainwindow.cpp
     src/mainwindow.h
     src/models/connection_tree_roles.h
+    src/models/preferences.h
     src/models/query_tab_state.h
     src/models/result_table_model.cpp
     src/models/result_table_model.h
