@@ -67,6 +67,8 @@ private:
     /// Reports a problem above the tabs. Use a message box only when the user has to decide something.
     void show_notice(const QString& title, const QString& text);
     QueryEditorTabWidget* create_query_tab(const QString& title = QString());
+    /// Opens an SQL tab for the connection and database shown in the sidebar.
+    QueryEditorTabWidget* create_query_tab_here();
     enum class RunMode { Current, Script };
     void run_query(QWidget* page, RunMode mode);
     void run_next_statement(const std::shared_ptr<StatementRun>& run);

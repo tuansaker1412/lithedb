@@ -17,6 +17,7 @@ The format is intentionally lightweight and release-oriented.
 - Column headers show the type, and numbers are aligned to the right
 - `Ctrl+W` closes table tabs too, and Enter opens the selected table in the sidebar
 - Drop Database acts on the database shown in the sidebar
+- A new query tab starts on the connection and database shown in the sidebar
 
 ### Added
 

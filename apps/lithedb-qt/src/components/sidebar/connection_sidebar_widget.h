@@ -40,6 +40,7 @@ public:
     void set_connection_actions_enabled(bool hasSelection, bool isActive, bool isConnecting = false);
     void apply_schema_filter(const QString& text);
     void show_context_menu(const QPoint& pos);
+    QString shown_connection_id() const;
     /// The database the user is looking at; empty when it belongs to another connection.
     QString shown_database(const QString& connectionId) const;
     /// Shows a connection, and connects it when it is not connected yet.

@@ -288,6 +288,8 @@ bool ConnectionSidebarWidget::is_read_only() const
         && connection->data(RoleSettings).toJsonObject().value("options").toObject().value("read_only").toBool();
 }
 
+QString ConnectionSidebarWidget::shown_connection_id() const { return connection_id_; }
+
 QString ConnectionSidebarWidget::shown_database(const QString& connectionId) const
 {
     return connectionId == connection_id_ && active_ ? database_picker_->currentText() : QString();

@@ -5,6 +5,7 @@
 #include "../components/query/query_results_pane.h"
 #include "../components/query/script_log_widget.h"
 #include "../components/query/sql_editor.h"
+#include "../components/sidebar/connection_sidebar_widget.h"
 #include "../components/table/table_data_widget.h"
 #include "../components/table/table_page_widget.h"
 #include "mainwindow_shared.h"
@@ -126,6 +127,16 @@ QueryEditorTabWidget* MainWindow::create_query_tab(const QString& title)
     refresh_query_database_dropdowns();
     page->editor()->setFocus();
     return page;
+}
+
+QueryEditorTabWidget* MainWindow::create_query_tab_here()
+{
+    const auto connectionId = sidebar_->shown_connection_id();
+    auto* tab = create_query_tab();
+    tab->set_preferred_target(connectionId, sidebar_->shown_database(connectionId));
+    refresh_query_connection_dropdowns();
+    refresh_query_database_dropdowns();
+    return tab;
 }
 
 QueryEditorTabWidget* MainWindow::current_query_tab()

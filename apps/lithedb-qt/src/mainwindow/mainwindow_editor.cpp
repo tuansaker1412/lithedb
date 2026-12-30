@@ -156,7 +156,7 @@ void MainWindow::open_sql_path(const QString& path)
     }
     auto* tab = current_query_tab();
     if (!tab || !tab->file_path().isEmpty() || !tab->editor()->toPlainText().isEmpty()) {
-        tab = create_query_tab();
+        tab = create_query_tab_here();
     }
     tab->set_file_path(path);
     tab->set_uses_crlf(file.crlf);

@@ -421,7 +421,7 @@ void MainWindow::build_menus()
     connect(shortcutsAction, &QAction::triggered, this, [this]() { show_shortcuts_dialog(); });
     connect(aboutAction, &QAction::triggered, this, [this]() { show_about_dialog(); });
     connect(quitAction, &QAction::triggered, this, [this]() { close(); });
-    connect(newQueryAction, &QAction::triggered, this, [this]() { create_query_tab(); });
+    connect(newQueryAction, &QAction::triggered, this, [this]() { create_query_tab_here(); });
     connect(closeQueryAction, &QAction::triggered, this, [this]() { close_tab(tabs_->currentIndex()); });
 }
 
@@ -451,7 +451,7 @@ void MainWindow::build_central_layout()
     tabs_->tabBar()->setAccessibleName(tr("Open tabs"));
     auto* add = lith_ui::make_icon_button("plus", tr("New Query Tab (Ctrl+T)"), tabs_);
     tabs_->setCornerWidget(add, Qt::TopRightCorner);
-    connect(add, &QToolButton::clicked, this, [this]() { create_query_tab(); });
+    connect(add, &QToolButton::clicked, this, [this]() { create_query_tab_here(); });
     workspace_stack_ = new QStackedWidget(workspace);
     workspace_stack_->addWidget(welcome_);
     workspace_stack_->addWidget(tabs_);
@@ -478,7 +478,7 @@ void MainWindow::seed_tabs()
         }
     });
     tabs_->tabBar()->installEventFilter(this);
-    connect(welcome_, &WelcomeWidget::newQueryRequested, this, [this]() { create_query_tab(); });
+    connect(welcome_, &WelcomeWidget::newQueryRequested, this, [this]() { create_query_tab_here(); });
     connect(welcome_, &WelcomeWidget::connectionRequested, sidebar_, &ConnectionSidebarWidget::open_connection);
     connect(welcome_, &WelcomeWidget::newConnectionRequested, this, [this](const QString& driver) {
         open_connection_dialog(QString(), driver);
