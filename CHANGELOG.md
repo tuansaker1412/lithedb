@@ -6,6 +6,10 @@ The format is intentionally lightweight and release-oriented.
 
 ## [Unreleased]
 
+### Fixed
+
+- AppImage and macOS DMG builds in the release workflow, which failed with newer GCC and CMake versions on the GitHub runners
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

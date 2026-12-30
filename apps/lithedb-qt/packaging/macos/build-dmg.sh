@@ -31,7 +31,10 @@ fi
 cargo build -p lithedb-bridge --release --manifest-path "$REPO_ROOT/Cargo.toml"
 rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR"
-DESTDIR="$STAGE_DIR" cmake --install "$BUILD_DIR" --prefix / --config Release
+# CMake 4.4 resolves "--prefix /" to an empty bundle destination, so install into an absolute stage directory.
+STAGE_DIR=$(cd "$STAGE_DIR" && pwd)
+APP_BUNDLE="$STAGE_DIR/LitheDB.app"
+cmake --install "$BUILD_DIR" --prefix "$STAGE_DIR" --config Release
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "Error: staged app bundle not found at $APP_BUNDLE"
