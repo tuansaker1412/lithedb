@@ -6,7 +6,14 @@
 
 LitheDB is a cross-platform desktop database client built with a shared Rust core and a production Qt6 Widgets frontend.
 
-`v1.1.0` is the current multi-platform production release. The Qt app under `apps/lithedb-qt/` is now the maintained desktop frontend for Linux, macOS, and Windows. The older GTK frontend under `src/` remains in the repository as a legacy reference and fallback code path, but it is no longer the release target and will not receive feature work.
+`v2.0.0` is the current multi-platform production release. The Qt app under `apps/lithedb-qt/` is now the maintained desktop frontend for Linux, macOS, and Windows. The older GTK frontend under `src/` remains in the repository as a legacy reference and fallback code path, but it is no longer the release target and will not receive feature work.
+
+<p align="center">
+  <img src="packaging/screenshots/table-light.png" alt="A table with unsaved changes in the light theme" width="800">
+</p>
+<p align="center">
+  <img src="packaging/screenshots/query-dark.png" alt="A SQL query and its result in the dark theme" width="800">
+</p>
 
 ## Features
 
@@ -17,10 +24,11 @@ LitheDB is a cross-platform desktop database client built with a shared Rust cor
 - SSH tunnels, SSL certificate checks, read-only connections, and folders and colors for connections
 - Filter, sort, and count table rows, follow foreign keys, and edit many rows in one transaction
 - Export tables to CSV, JSON, or SQL `INSERT`, and import CSV files
-- Schema tree for every schema with tables, views, functions, triggers, and sequences, and their DDL
+- Sidebar with pickers for the connection, database, and schema, listing tables, views, functions, triggers, and sequences with their DDL
 - Create, rename, truncate, and drop tables, and edit columns, indexes, and foreign keys, with the SQL shown before it runs
-- Multiple simultaneous database connections, schema browsing, query tabs, table data browsing, and row CRUD
-- SQL editor with completion, scripts, manual commit, query history, formatting, and `.sql` files
+- Several open connections at once, with tables and SQL queries side by side in one strip of tabs
+- Light and dark theme that can follow the system
+- SQL editor with its results below it, completion, scripts, manual commit, query history, formatting, and `.sql` files
 - CSV export, copy helpers, and keyboard shortcuts
 - GitHub Actions release pipeline that builds multi-platform artifacts automatically
 
@@ -37,7 +45,7 @@ Production releases are published from GitHub Releases and should include:
 - macOS `.dmg`
 - `SHA256SUMS`
 
-Flatpak and the GTK/Linux packaging flow remain in the repository as legacy material and are not part of the official `v1.1.0` production release line.
+Flatpak and the GTK/Linux packaging flow remain in the repository as legacy material and are not part of the official `v2.0.0` production release line.
 
 ## Install
 
@@ -141,8 +149,8 @@ cmake --build build-qt --config Release
 3. Create and push a tag:
 
 ```bash
-git tag -a v1.1.0 -m "Release v1.1.0"
-git push origin v1.1.0
+git tag -a v2.0.0 -m "Release v2.0.0"
+git push origin v2.0.0
 ```
 
 GitHub Actions will then:
@@ -155,11 +163,11 @@ GitHub Actions will then:
 ## Usage
 
 1. Launch the Qt app.
-2. Create or edit a connection.
-3. Connect to one or more databases simultaneously.
-4. Browse schema objects.
-5. Open table data or run SQL in query tabs.
-6. Export data or apply row-level CRUD operations as needed.
+2. Pick a kind of database on the welcome page to create a connection. Leave the database field empty to browse every database of the server.
+3. Choose the connection, database, and schema at the top of the sidebar. More connections can stay open at the same time.
+4. Double-click a table to browse its data, and press Save to write all changed rows at once.
+5. Press `Ctrl+T` for a new query on the database shown in the sidebar, and `Ctrl+Enter` to run it.
+6. Press `F1` to see all keyboard shortcuts.
 
 ## Configuration
 

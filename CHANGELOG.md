@@ -6,6 +6,8 @@ The format is intentionally lightweight and release-oriented.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-30
+
 ### Changed
 
 - New look for the whole app in light and dark, with its own icons that are the same on every system
@@ -14,7 +16,7 @@ The format is intentionally lightweight and release-oriented.
 - The sidebar shows one connection at a time, with pickers for the connection, database, and schema
 - The bar with Save and Discard appears only while a table has unsaved rows
 - Problems are reported above the tabs instead of in a message box, unless there is something to decide
-- Column headers show the type, and numbers are aligned to the right
+- Column headers of a table show the type, and its numbers are aligned to the right
 - `Ctrl+W` closes table tabs too, and Enter opens the selected table in the sidebar
 - Drop Database acts on the database shown in the sidebar
 - A new query tab starts on the connection and database shown in the sidebar
@@ -28,6 +30,12 @@ The format is intentionally lightweight and release-oriented.
 
 - The preferences for rows per page, the question before closing a tab, and connecting at startup had no effect
 - The chosen theme was forgotten when the app closed
+
+### Notes
+
+- Saved connections, passwords, query history, and open SQL tabs of 1.1.0 are kept
+- The smallest window size is now 900 x 540
+- Updated release metadata across Cargo, Qt CMake, Arch packages, and README to `2.0.0`
 
 ## [1.1.0] - 2026-12-30
 
