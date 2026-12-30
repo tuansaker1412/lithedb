@@ -154,16 +154,7 @@ bool MainWindow::eventFilter(QObject* watched, QEvent* event)
             const int index = tabBar ? tabBar->tabAt(mouse->pos()) : -1;
             if (index >= 0) {
                 if (watched == data_tabs_->tabBar()) {
-                    auto* widget = data_tabs_->widget(index);
-                    data_tabs_->removeTab(index);
-                    if (widget) {
-                        widget->deleteLater();
-                    }
-                    if (data_tabs_->count() == 0) {
-                        data_stack_->setCurrentIndex(0);
-                    } else {
-                        sync_current_table_page();
-                    }
+                    close_data_tab(index);
                 } else {
                     remove_query_tab_page(query_tabs_->widget(index));
                 }

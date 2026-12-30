@@ -73,20 +73,7 @@ MainWindow::MainWindow(QWidget* parent)
     load_connections();
     restore_workspace();
 
-    connect(data_tabs_, &QTabWidget::tabCloseRequested, this, [this](int index) {
-        if (index >= 0 && index < data_tabs_->count()) {
-            auto* widget = data_tabs_->widget(index);
-            data_tabs_->removeTab(index);
-            if (widget) {
-                widget->deleteLater();
-            }
-            if (data_tabs_->count() == 0) {
-                data_stack_->setCurrentIndex(0);
-            } else {
-                sync_current_table_page();
-            }
-        }
-    });
+    connect(data_tabs_, &QTabWidget::tabCloseRequested, this, &MainWindow::close_data_tab);
     data_tabs_->tabBar()->installEventFilter(this);
 
     QSettings settings;

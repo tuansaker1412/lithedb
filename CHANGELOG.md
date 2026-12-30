@@ -14,6 +14,11 @@ The format is intentionally lightweight and release-oriented.
 - Auto-commit switch with Commit and Roll Back for each SQL tab
 - SQL editor with line numbers, completion for keywords, tables, and columns, find and replace, and SQL formatting
 - Query history, opening and saving `.sql` files, and SQL tabs that reopen after a restart
+- Filter a table by column values or a `WHERE` condition, and count all matching rows
+- Go from a foreign key value to the row it refers to
+- Edit, add, and delete any number of rows, then save them in one transaction; a cell can be set to NULL or to empty text
+- Export a whole table or the filtered rows to CSV, JSON, or SQL `INSERT`, with progress and a Stop button
+- Import CSV files with a column mapping, in one transaction; an error names the line in the file
 - Every PostgreSQL schema is available, not only `public`
 - Schema tree with tables, views, functions, triggers, and sequences that loads each branch when it is opened
 - View the DDL of any object in the tree
@@ -22,6 +27,10 @@ The format is intentionally lightweight and release-oriented.
 
 ### Changed
 
+- Enter confirms a cell in the table grid; the Save button writes all changes, including deleted rows
+- Click a column header to sort, and a third time to clear the sorting. The separate sort fields are gone
+- Copying a cell or row of a table is in the right-click menu
+- CSV files and copied rows leave NULL empty instead of writing the word `NULL`
 - The sidebar filter searches the branches that have been opened, because the tree no longer loads every table on connect
 - Refresh Schema reloads the selected connection and keeps open branches open
 - `Ctrl+Enter` runs only the statement at the cursor instead of the whole tab
@@ -32,6 +41,11 @@ The format is intentionally lightweight and release-oriented.
 
 ### Fixed
 
+- Sorting a number or date column in PostgreSQL and MySQL compared the values as text, such as 1, 10, 2
+- Changing or deleting a row of a table without a primary key also changed rows with the same values
+- Clearing a cell stored NULL, so empty text could not be saved
+- Rows could be repeated or skipped between pages of a table with a primary key
+- Rows of MySQL tables with a binary primary key could not be changed
 - Switching tabs while a table was loading could show the structure of another table
 - Table tabs stayed open after their connection was closed
 - A failing SQL statement was sent to the server a second time

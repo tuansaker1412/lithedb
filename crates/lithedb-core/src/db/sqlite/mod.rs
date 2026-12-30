@@ -8,10 +8,9 @@ pub(super) use std::str::FromStr;
 pub(super) use tokio::sync::Mutex;
 
 pub(super) use super::driver::{
-    CellValue, ColumnInfo, ConnectionConfig, DatabaseDriver, ForeignKeyInfo, IndexInfo, QueryResult,
+    ColumnInfo, ConnectionConfig, DatabaseDriver, ForeignKeyInfo, IndexInfo, QueryResult,
 };
 pub(super) use super::session::{QueryError, QuerySession};
-pub(super) use crate::config::settings;
 
 use super::catalog::{CompletionColumn, DbObject, ObjectGroup, TableRef};
 use super::ddl::{self, quote_table, SchemaChange};
@@ -32,22 +31,14 @@ impl SqliteDriver {
     pub fn new() -> Self {
         Self::default()
     }
-
-    fn current_temporal_expression(value: &CellValue) -> Option<&'static str> {
-        if !value.uses_now_keyword() {
-            return None;
-        }
-        match value.temporal_kind() {
-            Some(super::driver::TemporalKind::Date) => Some("DATE('now')"),
-            Some(super::driver::TemporalKind::Time) => Some("TIME('now')"),
-            Some(super::driver::TemporalKind::DateTime) => Some("CURRENT_TIMESTAMP"),
-            None => None,
-        }
-    }
 }
 
 #[async_trait]
 impl DatabaseDriver for SqliteDriver {
+    fn driver_type(&self) -> DriverType {
+        DriverType::SQLite
+    }
+
     async fn test_connection(&self, config: &ConnectionConfig) -> Result<(), String> {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -125,7 +116,7 @@ impl DatabaseDriver for SqliteDriver {
     ) -> Result<Vec<ColumnInfo>, String> {
         let pool = self.get_pool().await?;
         let sql = format!(
-            "PRAGMA table_info({})",
+            "PRAGMA table_xinfo({})",
             quote_table(&DriverType::SQLite, table)
         );
         let rows = sqlx::query(&sql)
@@ -133,8 +124,12 @@ impl DatabaseDriver for SqliteDriver {
             .await
             .map_err(|e| e.to_string())?;
 
+        // Unlike table_info this also lists generated columns. Hidden columns belong to
+        // virtual tables and are not part of SELECT *.
+        let hidden = |r: &sqlx::sqlite::SqliteRow| r.try_get::<i64, _>(6).unwrap_or(0);
         Ok(rows
             .iter()
+            .filter(|r| hidden(r) != 1)
             .map(|r| {
                 let data_type = r.try_get::<String, _>(2).unwrap_or_default();
                 let is_primary_key = r.try_get::<i64, _>(5).map(|v| v > 0).unwrap_or(false);
@@ -146,6 +141,7 @@ impl DatabaseDriver for SqliteDriver {
                     nullable: r.try_get::<i64, _>(3).map(|v| v == 0).unwrap_or(false),
                     is_primary_key,
                     auto_increment,
+                    generated: hidden(r) > 1,
                     default_value: r.try_get::<Option<String>, _>(4).unwrap_or_default(),
                 }
             })
@@ -231,10 +227,10 @@ impl DatabaseDriver for SqliteDriver {
         Ok(indexes)
     }
 
-    async fn execute_query(&self, sql: &str) -> Result<QueryResult, String> {
+    async fn execute_limited(&self, sql: &str, max_rows: u64) -> Result<QueryResult, String> {
         let pool = self.get_pool().await?;
         let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
-        session::run_statement(&mut conn, sql, settings::max_query_rows())
+        session::run_statement(&mut conn, sql, max_rows)
             .await
             .map_err(QueryError::into_message)
     }
@@ -248,160 +244,6 @@ impl DatabaseDriver for SqliteDriver {
             .ok_or_else(|| "not connected".to_string())?;
         let session = session::SqliteSession::open(options).await?;
         Ok(Box::new(session))
-    }
-
-    async fn fetch_table_data(
-        &self,
-        table: &TableRef,
-        offset: u64,
-        limit: u64,
-        order_by: Option<(&str, bool)>,
-    ) -> Result<QueryResult, String> {
-        let order_clause = order_by
-            .map(|(col, asc)| {
-                format!(
-                    " ORDER BY {} {}",
-                    Self::quote_ident(col),
-                    if asc { "ASC" } else { "DESC" }
-                )
-            })
-            .unwrap_or_default();
-
-        let sql = format!(
-            "SELECT * FROM {}{} LIMIT {} OFFSET {}",
-            quote_table(&DriverType::SQLite, table),
-            order_clause,
-            limit,
-            offset
-        );
-
-        self.execute_query(&sql).await
-    }
-
-    async fn insert_row(&self, table: &TableRef, values: &[CellValue]) -> Result<u64, String> {
-        if values.is_empty() {
-            return Err("no values to insert".to_string());
-        }
-        let pool = self.get_pool().await?;
-        let cols = values
-            .iter()
-            .map(|v| Self::quote_ident(&v.column))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let placeholders = values
-            .iter()
-            .map(|value| {
-                Self::current_temporal_expression(value)
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "?".to_string())
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            quote_table(&DriverType::SQLite, table),
-            cols,
-            placeholders
-        );
-        let mut query = sqlx::query(&sql);
-        for v in values {
-            if Self::current_temporal_expression(v).is_none() {
-                query = query.bind(v.value.clone());
-            }
-        }
-        let done = query.execute(&pool).await.map_err(|e| e.to_string())?;
-        Ok(done.rows_affected())
-    }
-
-    async fn update_row(
-        &self,
-        table: &TableRef,
-        changes: &[CellValue],
-        keys: &[CellValue],
-    ) -> Result<u64, String> {
-        if changes.is_empty() {
-            return Err("no changes to apply".to_string());
-        }
-        if keys.is_empty() {
-            return Err("no key to identify the row".to_string());
-        }
-        let pool = self.get_pool().await?;
-        let set_clause = changes
-            .iter()
-            .map(|c| {
-                if let Some(expr) = Self::current_temporal_expression(c) {
-                    format!("{} = {}", Self::quote_ident(&c.column), expr)
-                } else {
-                    format!("{} = ?", Self::quote_ident(&c.column))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let where_clause = keys
-            .iter()
-            .map(|k| {
-                if k.value.is_none() {
-                    format!("{} IS NULL", Self::quote_ident(&k.column))
-                } else if let Some(expr) = Self::current_temporal_expression(k) {
-                    format!("{} = {}", Self::quote_ident(&k.column), expr)
-                } else {
-                    format!("{} = ?", Self::quote_ident(&k.column))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let sql = format!(
-            "UPDATE {} SET {} WHERE {}",
-            quote_table(&DriverType::SQLite, table),
-            set_clause,
-            where_clause
-        );
-        let mut query = sqlx::query(&sql);
-        for c in changes {
-            if Self::current_temporal_expression(c).is_none() {
-                query = query.bind(c.value.clone());
-            }
-        }
-        for k in keys {
-            if k.value.is_some() && Self::current_temporal_expression(k).is_none() {
-                query = query.bind(k.value.clone());
-            }
-        }
-        let done = query.execute(&pool).await.map_err(|e| e.to_string())?;
-        Ok(done.rows_affected())
-    }
-
-    async fn delete_row(&self, table: &TableRef, keys: &[CellValue]) -> Result<u64, String> {
-        if keys.is_empty() {
-            return Err("no key to identify the row".to_string());
-        }
-        let pool = self.get_pool().await?;
-        let where_clause = keys
-            .iter()
-            .map(|k| {
-                if k.value.is_none() {
-                    format!("{} IS NULL", Self::quote_ident(&k.column))
-                } else if let Some(expr) = Self::current_temporal_expression(k) {
-                    format!("{} = {}", Self::quote_ident(&k.column), expr)
-                } else {
-                    format!("{} = ?", Self::quote_ident(&k.column))
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let sql = format!(
-            "DELETE FROM {} WHERE {}",
-            quote_table(&DriverType::SQLite, table),
-            where_clause
-        );
-        let mut query = sqlx::query(&sql);
-        for k in keys {
-            if k.value.is_some() && Self::current_temporal_expression(k).is_none() {
-                query = query.bind(k.value.clone());
-            }
-        }
-        let done = query.execute(&pool).await.map_err(|e| e.to_string())?;
-        Ok(done.rows_affected())
     }
 
     async fn use_database(&self, _database: &str) -> Result<(), String> {

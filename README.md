@@ -14,6 +14,8 @@ LitheDB is a cross-platform desktop database client built with a shared Rust cor
 - Qt6 desktop UI for Linux, macOS, and Windows
 - Shared Rust core for config, DB drivers, state, and secure credential handling
 - Secure password storage via system keyring with encrypted fallback
+- Filter, sort, and count table rows, follow foreign keys, and edit many rows in one transaction
+- Export tables to CSV, JSON, or SQL `INSERT`, and import CSV files
 - Schema tree for every schema with tables, views, functions, triggers, and sequences, and their DDL
 - Create, rename, truncate, and drop tables, and edit columns, indexes, and foreign keys, with the SQL shown before it runs
 - Multiple simultaneous database connections, schema browsing, query tabs, table data browsing, and row CRUD

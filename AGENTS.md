@@ -15,9 +15,9 @@ apps/lithedb-qt/              # Production frontend (Qt 6 Widgets, C++17)
 ├── CMakeLists.txt            # Source list, install rules, CPack config
 ├── src/
 │   ├── mainwindow.*          # Shell and composition root only
-│   ├── mainwindow/           # Action flow and bridge calls: chrome, connections, schema, query, editor, table, shared
+│   ├── mainwindow/           # Action flow and bridge calls: chrome, connections, schema, query, editor, table, data, shared
 │   ├── components/           # Views: query/, sidebar/, table/
-│   ├── dialogs/              # About, preferences, shortcuts, databases, schema changes, SQL preview
+│   ├── dialogs/              # About, preferences, shortcuts, databases, schema changes, SQL preview, filters, import/export
 │   ├── models/               # Shared models, roles, and tab state
 │   ├── bridge_client.*       # Persistent IPC client for the bridge daemon
 │   ├── bridge_utils.*        # Bridge binary lookup
@@ -43,6 +43,9 @@ scripts/                      # build-run-qt.sh for Qt; the other scripts are le
 - **Tables:** `TableRef` keeps the schema and the name apart at every layer. Quote each part on its own with `quote_table`, never a joined `schema.table`.
 - **Schema tree:** `list-databases`, `list-schemas`, and `list-objects` load one branch at a time. Catalog queries are in `catalog.rs` of each driver.
 - **DDL:** Qt describes a change as JSON, `build-ddl` turns it into SQL (`ddl.rs`), the user reviews it, and `run-ddl` runs exactly those statements on a connection of its own. PostgreSQL and SQLite run them in one transaction.
+- **Rows:** `rows.rs` builds every `SELECT`, `INSERT`, `UPDATE`, and `DELETE` for table data. `save-rows` is one transaction, and each update or delete must match exactly one row. Write values through `literal.rs`, never by hand.
+- **Jobs:** `count-rows`, `save-rows`, `export-table`, `import-csv`, and `run-ddl` run on a connection of their own and stop with `cancel-query`. They may send `{"id", "progress"}` lines before the response.
+- **Import and export:** `transfer/` streams rows between the database and the file inside the bridge. Do not send whole tables over IPC.
 - **Values:** PostgreSQL and MySQL results use the text protocol, so the server formats every type. Do not decode result values by type.
 - **SQL text:** `sql_text.rs` splits and formats SQL per engine. The editor asks the bridge (`split-sql`, `format-sql`) instead of parsing statements in C++.
 - **Statements run once:** Never retry user SQL automatically, and never ignore a failed database switch.
@@ -124,8 +127,10 @@ Live PostgreSQL tests (`query_session_mysql` and `schema_ddl_mysql` use the same
 ```bash
 TEST_PG_HOST=localhost TEST_PG_PORT=5432 TEST_PG_USER=user TEST_PG_PASS=pass TEST_PG_DB=db \
   cargo test -p lithedb-core --test db_postgres_value --test query_session_postgres \
-  --test schema_ddl_postgres -- --ignored
+  --test schema_ddl_postgres --test table_data -- --ignored
 ```
+
+`table_data` covers both servers, so it needs both sets of variables.
 
 ## Commit & Pull Request Guidelines
 

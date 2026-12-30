@@ -6,6 +6,8 @@ namespace lith_models {
 enum class SchemaAction {
     Open,
     ViewDdl,
+    Export,
+    Import,
     NewTable,
     RenameTable,
     TruncateTable,

@@ -1,4 +1,5 @@
 use lithedb_core::db::driver::QueryResult;
+use lithedb_core::db::rows::TableQuery;
 
 use crate::payloads::QueryResultPayload;
 use crate::support::with_connected_state;
@@ -28,8 +29,14 @@ pub fn fetch_table(
         if !database.is_empty() {
             state.use_database(database).await?;
         }
+        let mut query = TableQuery::default();
+        if let Some((column, ascending)) = order_by {
+            query.sort_column = column;
+            query.descending = !ascending;
+        }
         state
-            .load_table_data(database, &table.into(), page, page_size, order_by)
+            .driver()?
+            .fetch_table_data(&table.into(), &query, page * page_size, page_size)
             .await
     })
 }

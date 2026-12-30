@@ -5,7 +5,8 @@ use sqlx::{ConnectOptions, Connection, Executor, Statement};
 
 use crate::db::session::{
     check_autocommit_change, collect_rows, commits_implicitly, controls_transaction, first_keyword,
-    is_plain_read, transaction_after, QueryCanceller, QueryError, QuerySession, TransactionState,
+    is_plain_read, stream_rows, transaction_after, QueryCanceller, QueryError, QuerySession,
+    RowSink, TransactionState,
 };
 
 const ER_UNSUPPORTED_PS: u16 = 1295;
@@ -78,6 +79,12 @@ impl QuerySession for MySqlSession {
             TransactionState::None
         };
         result
+    }
+
+    async fn stream(&mut self, sql: &str, sink: &mut dyn RowSink) -> Result<(), QueryError> {
+        let stream = (&mut self.conn).fetch_many(sql);
+        stream_rows!(stream, MySqlDriver::row_to_strings, sink);
+        Ok(())
     }
 
     async fn set_autocommit(&mut self, enabled: bool) -> Result<(), QueryError> {

@@ -115,6 +115,7 @@ impl PostgresDriver {
                         .as_deref()
                         .is_some_and(|d| d.starts_with("nextval(")),
                 default_value: c.default.filter(|_| c.generated.is_empty()),
+                generated: !c.generated.is_empty(),
                 name: c.name,
                 data_type: c.data_type,
                 nullable: c.nullable,

@@ -1,34 +1,33 @@
 #include "table_data_widget.h"
 
-#include "inline_edit_delegate.h"
+#include "../../dialogs/filter_dialog.h"
 #include "../../models/result_table_model.h"
 #include "../../table_model_utils.h"
-#include "../../theme.h"
 #include "../../ui_helpers.h"
+#include "inline_edit_delegate.h"
 
 #include <QAbstractItemView>
-#include <QAction>
 #include <QApplication>
-#include <QBrush>
-#include <QCheckBox>
 #include <QComboBox>
-#include <QEvent>
-#include <QFrame>
-#include <QHeaderView>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocale>
 #include <QMenu>
 #include <QProgressBar>
+#include <QPushButton>
 #include <QSignalBlocker>
-#include <QStandardItemModel>
 #include <QStackedWidget>
+#include <QStandardItemModel>
 #include <QStyle>
 #include <QTableView>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 TableDataWidget::TableDataWidget(QWidget* parent)
     : QWidget(parent)
@@ -42,187 +41,114 @@ TableDataWidget::TableDataWidget(QWidget* parent)
     auto* toolbarLayout = new QVBoxLayout(toolbar);
     toolbarLayout->setContentsMargins(10, 8, 10, 8);
     toolbarLayout->setSpacing(8);
+    auto* pageRow = new QHBoxLayout;
+    auto* actionRow = new QHBoxLayout;
+    for (auto* row : {pageRow, actionRow}) {
+        row->setSpacing(8);
+        toolbarLayout->addLayout(row);
+    }
 
-    auto* toolbarTopRow = new QHBoxLayout;
-    auto* toolbarSortRow = new QHBoxLayout;
-    auto* toolbarActionsRow = new QHBoxLayout;
-    toolbarTopRow->setSpacing(8);
-    toolbarSortRow->setSpacing(8);
-    toolbarActionsRow->setSpacing(8);
+    const auto icon_button = [this](
+                                 QHBoxLayout* row, const QString& icon, QStyle::StandardPixmap fallback,
+                                 const QString& name, const QString& text = {}) {
+        auto* button = lith_ui::make_flat_icon_button(icon, fallback, name, text);
+        button->setAccessibleName(name);
+        row->addWidget(button);
+        return button;
+    };
 
-    auto* reload = lith_ui::make_flat_icon_button("view-refresh-symbolic", QStyle::SP_BrowserReload, "Reload from database (F5)");
-    reload->setAccessibleName(tr("Reload data"));
-    reload->setWhatsThis(tr("Reload the table data from the database. Shortcut: F5"));
-    prev_button_ = lith_ui::make_flat_icon_button("go-previous-symbolic", QStyle::SP_ArrowBack, "Previous Page");
-    prev_button_->setAccessibleName(tr("Previous page"));
-    prev_button_->setWhatsThis(tr("Navigate to the previous page of rows"));
-    next_button_ = lith_ui::make_flat_icon_button("go-next-symbolic", QStyle::SP_ArrowForward, "Next Page");
-    next_button_->setAccessibleName(tr("Next page"));
-    next_button_->setWhatsThis(tr("Navigate to the next page of rows"));
+    auto* reload = icon_button(pageRow, "view-refresh-symbolic", QStyle::SP_BrowserReload, tr("Reload table data (F5)"));
+    prev_button_ = icon_button(pageRow, "go-previous-symbolic", QStyle::SP_ArrowBack, tr("Previous page"));
+    next_button_ = icon_button(pageRow, "go-next-symbolic", QStyle::SP_ArrowForward, tr("Next page"));
     prev_button_->setEnabled(false);
     next_button_->setEnabled(false);
-
+    auto* pageSizeLabel = new QLabel(tr("Rows:"), this);
+    pageSizeLabel->setObjectName("dimCaption");
     page_size_combo_ = new QComboBox(this);
     page_size_combo_->addItems({"25", "50", "100", "200"});
     page_size_combo_->setCurrentText("100");
-    page_size_combo_->setToolTip("Number of rows per page");
-    page_size_combo_->setWhatsThis("Select how many rows to display per page. Larger values may be slower for tables with many rows.");
-    auto* pageSizeLabel = new QLabel("Rows:", this);
-    pageSizeLabel->setObjectName("dimCaption");
-
-    sort_column_input_ = new QLineEdit(this);
-    sort_column_input_->setPlaceholderText("Column to sort");
-    sort_column_input_->setMinimumWidth(200);
-    sort_column_input_->setClearButtonEnabled(true);
-    sort_column_input_->setToolTip("Enter column name to sort by");
-    sort_column_input_->setWhatsThis("Enter the name of a column to sort the table by. Click on a column header to auto-fill this field. Press Enter or click the Sort button to apply.");
-    sort_direction_toggle_ = new QCheckBox("ASC", this);
-    sort_direction_toggle_->setChecked(true);
-    sort_direction_toggle_->setToolTip("Toggle sort direction: ascending or descending");
-    auto* sortButton = lith_ui::make_flat_icon_button("view-sort-ascending-symbolic", QStyle::SP_ArrowUp, "Apply Sort", "Sort");
-    sortButton->setObjectName("accentPillButton");
-
-    auto* sortSection = new QFrame(this);
-    sortSection->setObjectName("tableSortSection");
-    auto* sortSectionLayout = new QHBoxLayout(sortSection);
-    sortSectionLayout->setContentsMargins(12, 10, 12, 10);
-    sortSectionLayout->setSpacing(10);
-    auto* sortTitle = new QLabel("Sort rows", sortSection);
-    sortTitle->setObjectName("fieldCaption");
-    auto* sortHint = new QLabel("Enter a column name and press Enter", sortSection);
-    sortHint->setObjectName("dimCaption");
-    auto* sortCopy = new QVBoxLayout;
-    sortCopy->setSpacing(2);
-    sortCopy->addWidget(sortTitle);
-    sortCopy->addWidget(sortHint);
-    auto* sortDirectionLabel = new QLabel("Direction", sortSection);
-    sortDirectionLabel->setObjectName("fieldCaption");
-    auto* sortDirectionLayout = new QVBoxLayout;
-    sortDirectionLayout->setSpacing(4);
-    sortDirectionLayout->addWidget(sortDirectionLabel);
-    sortDirectionLayout->addWidget(sort_direction_toggle_);
-    sortSectionLayout->addLayout(sortCopy);
-    sortSectionLayout->addWidget(sort_column_input_, 1);
-    sortSectionLayout->addLayout(sortDirectionLayout);
-    sortSectionLayout->addWidget(sortButton);
-
-    auto* add = lith_ui::make_flat_icon_button("list-add-symbolic", QStyle::SP_FileDialogNewFolder, "Add Row");
-    add->setAccessibleName(tr("Add row"));
-    add->setWhatsThis(tr("Insert a new row into the table"));
-    auto* edit = lith_ui::make_flat_icon_button("document-edit-symbolic", QStyle::SP_FileDialogDetailedView, "Edit Selected Row");
-    edit->setAccessibleName(tr("Edit row"));
-    edit->setWhatsThis(tr("Edit the currently selected row"));
-    auto* duplicate = lith_ui::make_flat_icon_button("edit-copy-symbolic", QStyle::SP_FileDialogContentsView, "Duplicate Selected Row");
-    duplicate->setAccessibleName(tr("Duplicate row"));
-    duplicate->setWhatsThis(tr("Create a copy of the selected row as a new row"));
-    auto* remove = lith_ui::make_flat_icon_button("user-trash-symbolic", QStyle::SP_TrashIcon, "Delete Selected Row");
-    remove->setAccessibleName(tr("Delete row"));
-    remove->setWhatsThis(tr("Delete the currently selected row from the table"));
-    auto* copyCell = lith_ui::make_flat_icon_button("edit-copy-symbolic", QStyle::SP_FileDialogContentsView, "Copy Cell");
-    copyCell->setAccessibleName(tr("Copy cell value"));
-    copyCell->setWhatsThis(tr("Copy the value of the currently selected cell to the clipboard"));
-    auto* copyJson = lith_ui::make_flat_icon_button("text-x-script-symbolic", QStyle::SP_FileIcon, "Copy Row as JSON", "JSON");
-    copyJson->setAccessibleName(tr("Copy row as JSON"));
-    copyJson->setWhatsThis(tr("Copy the currently selected row as a JSON object to the clipboard"));
-    auto* copyCsv = lith_ui::make_flat_icon_button("text-csv-symbolic", QStyle::SP_FileIcon, "Copy Row as CSV", "CSV");
-    copyCsv->setAccessibleName(tr("Copy row as CSV"));
-    copyCsv->setWhatsThis(tr("Copy the currently selected row as CSV text to the clipboard"));
-    auto* exportCsv = lith_ui::make_flat_icon_button("document-save-symbolic", QStyle::SP_DialogSaveButton, "Export as CSV");
-    exportCsv->setAccessibleName(tr("Export as CSV"));
-    exportCsv->setWhatsThis(tr("Save the entire table data as a CSV file"));
-
-    status_label_ = new QLabel("No data loaded", this);
-    status_label_->setObjectName("dimCaption");
+    page_size_combo_->setAccessibleName(tr("Rows per page"));
+    page_size_combo_->setToolTip(tr("Rows per page"));
+    count_button_ = new QPushButton(tr("Count Rows"), this);
+    count_button_->setObjectName("pillButton");
+    count_button_->setToolTip(tr("Count all rows that match the filters. This can take a while on a large table."));
+    count_label_ = new QLabel(this);
+    count_label_->setObjectName("dimCaption");
     spinner_ = new QProgressBar(this);
     spinner_->setRange(0, 0);
     spinner_->setTextVisible(false);
     spinner_->setFixedWidth(96);
     spinner_->hide();
+    status_label_ = new QLabel(tr("No data loaded"), this);
+    status_label_->setObjectName("dimCaption");
+    pageRow->addWidget(pageSizeLabel);
+    pageRow->addWidget(page_size_combo_);
+    pageRow->addWidget(count_button_);
+    pageRow->addWidget(count_label_);
+    pageRow->addStretch(1);
+    pageRow->addWidget(spinner_);
+    pageRow->addWidget(status_label_);
 
-    toolbarTopRow->addWidget(reload);
-    toolbarTopRow->addWidget(prev_button_);
-    toolbarTopRow->addWidget(next_button_);
-    toolbarTopRow->addSpacing(8);
-    toolbarTopRow->addWidget(pageSizeLabel);
-    toolbarTopRow->addWidget(page_size_combo_);
-    toolbarTopRow->addStretch(1);
-    toolbarTopRow->addWidget(spinner_);
-    toolbarTopRow->addWidget(status_label_);
-    toolbarSortRow->addWidget(sortSection, 1);
-    toolbarActionsRow->addWidget(add);
-    toolbarActionsRow->addWidget(duplicate);
-    toolbarActionsRow->addWidget(edit);
-    toolbarActionsRow->addWidget(remove);
-    toolbarActionsRow->addWidget(lith_ui::make_toolbar_separator());
-    toolbarActionsRow->addWidget(copyCell);
-    toolbarActionsRow->addWidget(copyJson);
-    toolbarActionsRow->addWidget(copyCsv);
-    toolbarActionsRow->addWidget(exportCsv);
-    toolbarActionsRow->addStretch(1);
-
-    save_button_ = new QToolButton(this);
-    save_button_->setText("Save");
-    save_button_->setIcon(lith_ui::themed_icon("document-save-symbolic", QStyle::SP_DialogSaveButton));
-    save_button_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    auto* add = icon_button(actionRow, "list-add-symbolic", QStyle::SP_FileDialogNewFolder, tr("Add row"));
+    auto* duplicate =
+        icon_button(actionRow, "edit-copy-symbolic", QStyle::SP_FileDialogContentsView, tr("Duplicate selected row"));
+    auto* form = icon_button(
+        actionRow, "document-edit-symbolic", QStyle::SP_FileDialogDetailedView, tr("Edit selected row in a form"));
+    auto* remove =
+        icon_button(actionRow, "user-trash-symbolic", QStyle::SP_TrashIcon, tr("Delete selected rows"));
+    edit_actions_ = {add, duplicate, form, remove};
+    build_filter_row(actionRow);
+    auto* exportButton = new QPushButton(tr("Export..."), this);
+    exportButton->setToolTip(tr("Save all rows of the table to a file"));
+    auto* importButton = new QPushButton(tr("Import CSV..."), this);
+    importButton->setToolTip(tr("Add the rows of a CSV file to the table"));
+    discard_button_ = new QPushButton(tr("Discard"), this);
+    save_button_ = new QPushButton(tr("Save"), this);
+    for (auto* button : {exportButton, importButton, discard_button_}) {
+        button->setObjectName("pillButton");
+    }
     save_button_->setObjectName("accentPillButton");
-    save_button_->setAccessibleName(tr("Save inline edits"));
-    save_button_->setWhatsThis(tr("Commit the changes made on the highlighted row back to the database"));
-    save_button_->setToolTip("Save changes to the database (only changed cells are written)");
-    save_button_->hide();
-
-    cancel_button_ = new QToolButton(this);
-    cancel_button_->setText("Cancel");
-    cancel_button_->setIcon(lith_ui::themed_icon("dialog-cancel-symbolic", QStyle::SP_DialogCancelButton));
-    cancel_button_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    cancel_button_->setObjectName("pillButton");
-    cancel_button_->setAccessibleName(tr("Cancel inline edits"));
-    cancel_button_->setWhatsThis(tr("Discard changes on the highlighted row and exit inline editing"));
-    cancel_button_->setToolTip("Discard changes and exit editing");
-    cancel_button_->hide();
-
-    toolbarActionsRow->addWidget(cancel_button_);
-    toolbarActionsRow->addWidget(save_button_);
-
-    toolbarLayout->addLayout(toolbarTopRow);
-    toolbarLayout->addLayout(toolbarSortRow);
-    toolbarLayout->addLayout(toolbarActionsRow);
+    save_button_->setToolTip(tr("Save all changes in one transaction"));
+    actionRow->addWidget(exportButton);
+    actionRow->addWidget(importButton);
+    pageRow->addWidget(discard_button_);
+    pageRow->addWidget(save_button_);
 
     model_ = new ResultTableModel(this);
     grid_ = new QTableView(this);
     grid_->setObjectName("tableDataGrid");
     grid_->setModel(model_);
-    delegate_ = new InlineEditDelegate(grid_);
-    grid_->setItemDelegate(delegate_);
+    grid_->setItemDelegate(new InlineEditDelegate(grid_));
     grid_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     grid_->horizontalHeader()->setStretchLastSection(true);
     grid_->horizontalHeader()->setMinimumSectionSize(96);
     grid_->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     grid_->horizontalHeader()->setSortIndicatorShown(true);
+    grid_->horizontalHeader()->setSortIndicatorClearable(true);
     grid_->horizontalHeader()->setSectionsClickable(true);
     grid_->verticalHeader()->hide();
-    grid_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    grid_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
     grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     grid_->setShowGrid(false);
-    grid_->setAlternatingRowColors(false);
     grid_->setSortingEnabled(false);
     grid_->setContextMenuPolicy(Qt::CustomContextMenu);
     grid_->setAccessibleName(tr("Table data grid"));
-    grid_->setWhatsThis(tr("Displays rows from the selected table. Double-click a cell to edit it inline on that row, then Save or Cancel. Use toolbar buttons or right-click for Edit, Duplicate, and Delete operations."));
-    grid_->viewport()->installEventFilter(this);
+    grid_->setWhatsThis(tr("Double-click a cell or press F2 to edit it. Changes to any number of rows are kept until "
+                           "you press Save. Right-click for filters, NULL and foreign keys."));
 
     stack_ = new QStackedWidget(this);
     stack_->addWidget(lith_ui::make_loading_state("Loading table rows", "Fetching the current page and keeping the window responsive."));
-    stack_->addWidget(
-        lith_ui::make_empty_state(
-            "No rows on this page",
-            "Try another page, adjust sorting, or insert a new row.",
-            "view-list-symbolic",
-            QStyle::SP_FileDialogListView
-        )
-    );
+    stack_->addWidget(lith_ui::make_empty_state(
+        "No rows on this page",
+        "Try another page, change the filters, or insert a new row.",
+        "view-list-symbolic",
+        QStyle::SP_FileDialogListView));
     stack_->addWidget(grid_);
     stack_->setCurrentIndex(1);
+    // In a short pane the rows give way before the toolbar does.
+    stack_->setMinimumHeight(60);
+    toolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 
     layout->addWidget(toolbar);
     layout->addWidget(stack_, 1);
@@ -230,142 +156,76 @@ TableDataWidget::TableDataWidget(QWidget* parent)
     connect(reload, &QToolButton::clicked, this, &TableDataWidget::reloadRequested);
     connect(prev_button_, &QToolButton::clicked, this, &TableDataWidget::previousPageRequested);
     connect(next_button_, &QToolButton::clicked, this, &TableDataWidget::nextPageRequested);
-    connect(sortButton, &QToolButton::clicked, this, &TableDataWidget::applySortRequested);
-    connect(sort_column_input_, &QLineEdit::returnPressed, this, &TableDataWidget::applySortRequested);
-    connect(sort_direction_toggle_, &QCheckBox::toggled, this, [this](bool checked) {
-        sort_direction_toggle_->setText(checked ? "ASC" : "DESC");
-    });
-    connect(grid_->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this, [this](int logicalIndex, Qt::SortOrder order) {
-        if (logicalIndex >= 0 && logicalIndex < model_->columnCount()) {
-            sort_column_input_->setText(model_->headerData(logicalIndex, Qt::Horizontal).toString());
-            const bool isAsc = (order == Qt::AscendingOrder);
-            const QSignalBlocker blocker(sort_direction_toggle_);
-            sort_direction_toggle_->setChecked(isAsc);
-            sort_direction_toggle_->setText(isAsc ? "ASC" : "DESC");
-            emit applySortRequested();
-        }
-    });
     connect(page_size_combo_, &QComboBox::currentTextChanged, this, [this](const QString& text) {
         emit pageSizeChanged(text.toInt());
     });
-    connect(add, &QToolButton::clicked, this, &TableDataWidget::insertRowRequested);
-    connect(duplicate, &QToolButton::clicked, this, &TableDataWidget::duplicateRowRequested);
-    connect(edit, &QToolButton::clicked, this, &TableDataWidget::editRowRequested);
-    connect(remove, &QToolButton::clicked, this, &TableDataWidget::deleteRowRequested);
-    connect(copyCell, &QToolButton::clicked, this, &TableDataWidget::copyCellRequested);
-    connect(copyJson, &QToolButton::clicked, this, &TableDataWidget::copyRowJsonRequested);
-    connect(copyCsv, &QToolButton::clicked, this, &TableDataWidget::copyRowCsvRequested);
-    connect(exportCsv, &QToolButton::clicked, this, &TableDataWidget::exportCsvRequested);
+    connect(count_button_, &QPushButton::clicked, this, [this]() {
+        if (counting_) {
+            emit stopCountRequested();
+        } else {
+            emit countRequested();
+        }
+    });
+    connect(grid_->horizontalHeader(), &QHeaderView::sortIndicatorChanged, this, [this](int section, Qt::SortOrder order) {
+        sort_column_ = section < 0 ? QString() : model_->headerData(section, Qt::Horizontal).toString();
+        sort_descending_ = order == Qt::DescendingOrder;
+        emit queryChanged();
+    });
+    connect(add, &QToolButton::clicked, this, [this]() { add_row(-1); });
+    connect(duplicate, &QToolButton::clicked, this, [this]() {
+        const auto rows = selected_rows();
+        if (!rows.isEmpty()) {
+            add_row(rows.first());
+        }
+    });
+    connect(form, &QToolButton::clicked, this, &TableDataWidget::editInFormRequested);
+    connect(remove, &QToolButton::clicked, this, &TableDataWidget::delete_selected_rows);
+    connect(exportButton, &QPushButton::clicked, this, &TableDataWidget::exportRequested);
+    connect(importButton, &QPushButton::clicked, this, &TableDataWidget::importRequested);
+    connect(discard_button_, &QPushButton::clicked, this, [this]() {
+        prepare_for_model_reset();
+        model_->discardChanges();
+    });
+    connect(save_button_, &QPushButton::clicked, this, [this]() {
+        if (saving_) {
+            emit stopSaveRequested();
+            return;
+        }
+        // Moving the focus writes an open editor to the model.
+        grid_->setFocus(Qt::OtherFocusReason);
+        emit saveRequested();
+    });
+    connect(model_, &ResultTableModel::changesChanged, this, &TableDataWidget::update_change_buttons);
+    connect(model_, &QAbstractItemModel::modelAboutToBeReset, this, &TableDataWidget::prepare_for_model_reset);
     connect(grid_, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
-        if (editing_row_ >= 0 && editing_row_ != index.row()) {
-            exit_edit_mode(false);
-            emit inlineEditEnterRequested(index);
-            return;
-        }
-        if (editing_row_ < 0) {
-            // Non-editable cells (PK / auto-increment / binary) still open the
-            // value viewer instead of entering inline edit mode.
-            if (!cell_is_editable(index.row(), index.column())) {
-                emit openCellRequested(index);
-                return;
-            }
-            emit inlineEditEnterRequested(index);
-            return;
-        }
-        // Already editing the same row: editable cells let the default editor
-        // open; non-editable cells open the value viewer.
-        if (!cell_is_editable(index.row(), index.column())) {
+        if (!(model_->flags(index) & Qt::ItemIsEditable)) {
             emit openCellRequested(index);
         }
     });
-    connect(save_button_, &QToolButton::clicked, this, [this]() {
-        if (editing_row_ >= 0) {
-            commit_current_editor();
-            emit inlineEditSaveRequested(editing_row_);
+    connect(grid_, &QTableView::customContextMenuRequested, this, &TableDataWidget::show_context_menu);
+    grid_->installEventFilter(this);
+    update_change_buttons();
+}
+
+bool TableDataWidget::eventFilter(QObject* watched, QEvent* event)
+{
+    // An open cell editor has the focus itself, so these keys only reach the grid outside of it.
+    if (watched == grid_ && event->type() == QEvent::KeyPress) {
+        const auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_Delete && key->modifiers() == Qt::NoModifier) {
+            delete_selected_rows();
+            return true;
         }
-    });
-    connect(cancel_button_, &QToolButton::clicked, this, [this]() {
-        if (editing_row_ >= 0) {
-            commit_current_editor();
-            emit inlineEditCancelRequested(editing_row_);
+        if (key->key() == Qt::Key_Backspace && key->modifiers() == Qt::ControlModifier) {
+            set_selected_cells({}, true);
+            return true;
         }
-    });
-    connect(model_, &QAbstractItemModel::dataChanged, this,
-        [this](const QModelIndex& topLeft, const QModelIndex& bottomRight, const QList<int>& roles) {
-        if (editing_row_ < 0) {
-            return;
-        }
-        // Only user-facing value edits should recompute dirty state. Metadata
-        // roles (dirty/tooltip/original) are written by mark_cell_dirty itself
-        // and must not re-enter or we stack-overflow.
-        const bool valueChanged = roles.isEmpty()
-            || roles.contains(Qt::DisplayRole)
-            || roles.contains(Qt::EditRole);
-        if (!valueChanged) {
-            return;
-        }
-        for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
-            if (row != editing_row_) {
-                continue;
-            }
-            for (int column = topLeft.column(); column <= bottomRight.column(); ++column) {
-                mark_cell_dirty(model_->index(row, column));
-            }
-        }
-        update_save_cancel_visibility();
-    });
-    connect(model_, &QAbstractItemModel::modelAboutToBeReset, this, [this]() {
-        // Close editor synchronously before rows/headers disappear.
-        close_open_editor();
-        if (editing_row_ >= 0) {
-            editing_row_ = -1;
-            if (delegate_) {
-                delegate_->set_editing_row(-1);
-            }
-            update_save_cancel_visibility();
-        }
-    });
-    connect(grid_, &QTableView::customContextMenuRequested, this, [this](const QPoint& pos) {
-        const auto index = grid_->indexAt(pos);
-        if (!index.isValid()) {
-            return;
-        }
-        grid_->setCurrentIndex(index);
-        if (grid_->selectionModel()) {
-            grid_->selectionModel()->select(
-                index,
-                QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows | QItemSelectionModel::Current
-            );
-        }
-        QMenu menu(grid_);
-        auto* editAction = menu.addAction(
-            lith_ui::themed_icon("document-edit-symbolic", QStyle::SP_FileDialogDetailedView),
-            "Edit"
-        );
-        auto* duplicateAction = menu.addAction(
-            lith_ui::themed_icon("edit-copy-symbolic", QStyle::SP_FileDialogContentsView),
-            "Duplicate"
-        );
-        menu.addSeparator();
-        auto* deleteAction = menu.addAction(
-            lith_ui::themed_icon("user-trash-symbolic", QStyle::SP_TrashIcon),
-            "Delete"
-        );
-        QAction* chosen = menu.exec(grid_->viewport()->mapToGlobal(pos));
-        if (chosen == editAction) {
-            emit contextEditRequested();
-        } else if (chosen == duplicateAction) {
-            emit contextDuplicateRequested();
-        } else if (chosen == deleteAction) {
-            emit contextDeleteRequested();
-        }
-    });
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 QToolButton* TableDataWidget::prev_button() const { return prev_button_; }
 QToolButton* TableDataWidget::next_button() const { return next_button_; }
-QLineEdit* TableDataWidget::sort_column_input() const { return sort_column_input_; }
-QCheckBox* TableDataWidget::sort_direction_toggle() const { return sort_direction_toggle_; }
 QTableView* TableDataWidget::grid() const { return grid_; }
 ResultTableModel* TableDataWidget::model() const { return model_; }
 QLabel* TableDataWidget::status_label() const { return status_label_; }
@@ -373,253 +233,351 @@ QProgressBar* TableDataWidget::spinner() const { return spinner_; }
 QStackedWidget* TableDataWidget::stack() const { return stack_; }
 QComboBox* TableDataWidget::page_size_combo() const { return page_size_combo_; }
 
-void TableDataWidget::set_structure_model(QStandardItemModel* structureModel)
+void TableDataWidget::build_filter_row(QHBoxLayout* row)
 {
-    structure_model_ = structureModel;
-}
-
-void TableDataWidget::set_driver(const QString& driver)
-{
-    driver_ = driver;
-}
-
-bool TableDataWidget::is_editing() const
-{
-    return editing_row_ >= 0;
-}
-
-int TableDataWidget::editing_row() const
-{
-    return editing_row_;
-}
-
-bool TableDataWidget::focus_is_cell_editor() const
-{
-    if (!grid_) {
-        return false;
-    }
-    QWidget* focus = QApplication::focusWidget();
-    if (!focus) {
-        return false;
-    }
-    // Delegate editors are parented under the viewport (not the QTableView itself).
-    for (QWidget* w = focus; w; w = w->parentWidget()) {
-        if (w == grid_->viewport()) {
-            return focus != grid_->viewport();
+    condition_edit_ = new QLineEdit(this);
+    condition_edit_->setPlaceholderText(tr("WHERE condition in SQL, then Enter"));
+    condition_edit_->setClearButtonEnabled(true);
+    condition_edit_->setAccessibleName(tr("WHERE condition"));
+    condition_edit_->setMinimumWidth(200);
+    filter_chips_ = new QWidget(this);
+    auto* chips = new QHBoxLayout(filter_chips_);
+    chips->setContentsMargins(0, 0, 0, 0);
+    chips->setSpacing(6);
+    auto* add = new QPushButton(tr("Add Filter..."), this);
+    add->setObjectName("pillButton");
+    row->addWidget(condition_edit_, 1);
+    row->addWidget(filter_chips_);
+    row->addWidget(add);
+    connect(condition_edit_, &QLineEdit::returnPressed, this, &TableDataWidget::queryChanged);
+    connect(condition_edit_, &QLineEdit::textChanged, this, [this](const QString& text) {
+        // The clear button has no signal of its own.
+        if (text.isEmpty() && !loaded_query_.value("condition").toString().isEmpty() && condition_edit_->hasFocus()) {
+            emit queryChanged();
         }
-        if (w == grid_ || w == this) {
+    });
+    connect(add, &QPushButton::clicked, this, [this]() {
+        const auto current = grid_->currentIndex();
+        add_filter_from_dialog(current.isValid() ? column_names().value(current.column()) : QString());
+    });
+}
+
+QStringList TableDataWidget::column_names() const
+{
+    QStringList names;
+    for (int column = 0; column < model_->columnCount(); ++column) {
+        names.append(model_->headerData(column, Qt::Horizontal).toString());
+    }
+    return names;
+}
+
+QJsonObject TableDataWidget::query() const
+{
+    return {
+        {"filters", filters_},
+        {"condition", condition_edit_->text().trimmed()},
+        {"sort_column", sort_column_},
+        {"descending", sort_descending_},
+    };
+}
+
+void TableDataWidget::set_query(const QJsonObject& query)
+{
+    filters_ = query.value("filters").toArray();
+    sort_column_ = query.value("sort_column").toString();
+    sort_descending_ = query.value("descending").toBool();
+    const QSignalBlocker blocker(condition_edit_);
+    condition_edit_->setText(query.value("condition").toString());
+    show_filters();
+    show_sort();
+}
+
+QJsonObject TableDataWidget::loaded_query() const { return loaded_query_; }
+
+bool TableDataWidget::is_filtered() const
+{
+    return !loaded_query_.value("filters").toArray().isEmpty()
+        || !loaded_query_.value("condition").toString().isEmpty();
+}
+
+void TableDataWidget::query_loaded(const QJsonObject& query)
+{
+    const auto rows_of = [](const QJsonObject& q) { return QJsonArray{q.value("filters"), q.value("condition")}; };
+    if (rows_of(query) != rows_of(loaded_query_)) {
+        show_count(-1);
+    }
+    loaded_query_ = query;
+    show_sort();
+}
+
+void TableDataWidget::restore_query()
+{
+    set_query(loaded_query_);
+}
+
+void TableDataWidget::forget_column(const QString& column)
+{
+    auto query = loaded_query_;
+    if (query.value("sort_column").toString() == column) {
+        query.insert("sort_column", QString());
+    }
+    QJsonArray filters;
+    for (const auto& filter : query.value("filters").toArray()) {
+        if (filter.toObject().value("column").toString() != column) {
+            filters.append(filter);
+        }
+    }
+    query.insert("filters", filters);
+    set_query(query);
+}
+
+void TableDataWidget::show_sort()
+{
+    auto* header = grid_->horizontalHeader();
+    const QSignalBlocker blocker(header);
+    const int section = sort_column_.isEmpty() ? -1 : static_cast<int>(column_names().indexOf(sort_column_));
+    header->setSortIndicator(section, sort_descending_ ? Qt::DescendingOrder : Qt::AscendingOrder);
+    header->viewport()->update();
+}
+
+void TableDataWidget::show_filters()
+{
+    auto* chips = filter_chips_->layout();
+    while (auto* item = chips->takeAt(0)) {
+        item->widget()->hide();
+        item->widget()->deleteLater();
+        delete item;
+    }
+    for (int position = 0; position < filters_.size(); ++position) {
+        const auto text = FilterDialog::describe(filters_.at(position).toObject());
+        auto* chip = new QPushButton(text + QStringLiteral("  \u00d7"), filter_chips_);
+        chip->setObjectName("pillButton");
+        chip->setAccessibleName(tr("Remove filter: %1").arg(text));
+        chip->setToolTip(tr("Remove this filter"));
+        chips->addWidget(chip);
+        connect(chip, &QPushButton::clicked, this, [this, position]() {
+            filters_.removeAt(position);
+            show_filters();
+            emit queryChanged();
+        });
+    }
+    filter_chips_->setVisible(!filters_.isEmpty());
+}
+
+void TableDataWidget::add_filter(const QString& column, const QString& name, const QString& value)
+{
+    filters_.append(QJsonObject{{"column", column}, {"operator", name}, {"value", value}});
+    show_filters();
+    emit queryChanged();
+}
+
+void TableDataWidget::add_filter_from_dialog(const QString& column)
+{
+    FilterDialog dialog(column_names(), column, this);
+    if (dialog.exec() == QDialog::Accepted) {
+        const auto filter = dialog.filter();
+        add_filter(filter.value("column").toString(), filter.value("operator").toString(), filter.value("value").toString());
+    }
+}
+
+void TableDataWidget::set_structure(const QStandardItemModel* structure, const QJsonArray& foreignKeys)
+{
+    foreign_keys_ = foreignKeys;
+    QVector<ResultTableModel::ColumnTraits> traits;
+    for (const auto& name : column_names()) {
+        ResultTableModel::ColumnTraits column;
+        for (int row = 0; row < structure->rowCount(); ++row) {
+            const auto info = structure->item(row, 0)->data(Qt::UserRole).toJsonObject();
+            if (info.value("name").toString() != name) {
+                continue;
+            }
+            const auto type = info.value("data_type").toString();
+            const bool generated = info.value("generated").toBool();
+            const bool key = info.value("is_primary_key").toBool() || info.value("auto_increment").toBool();
+            column.editable_when_added = !generated;
+            column.editable = !generated && !key && !lith_table::is_binary_type(type);
+            column.text = type.isEmpty() || type.startsWith("enum")
+                || (lith_table::is_text_like_type(type) && !lith_table::is_json_type(type));
+            break;
+        }
+        traits.append(column);
+    }
+    model_->setColumnTraits(traits);
+}
+
+bool TableDataWidget::has_changes() const
+{
+    return model_->changedRowCount() > 0;
+}
+
+QList<int> TableDataWidget::selected_rows() const
+{
+    QList<int> rows;
+    for (const auto& index : grid_->selectionModel()->selectedRows()) {
+        rows.append(index.row());
+    }
+    if (rows.isEmpty() && grid_->currentIndex().isValid()) {
+        rows.append(grid_->currentIndex().row());
+    }
+    std::sort(rows.begin(), rows.end());
+    return rows;
+}
+
+void TableDataWidget::add_row(int copyFrom)
+{
+    if (model_->columnCount() == 0 || saving_) {
+        return;
+    }
+    prepare_for_model_reset();
+    const int row = model_->addRow(copyFrom);
+    stack_->setCurrentWidget(grid_);
+    for (int column = 0; column < model_->columnCount(); ++column) {
+        const auto index = model_->index(row, column);
+        if (model_->flags(index) & Qt::ItemIsEditable) {
+            grid_->setCurrentIndex(index);
+            grid_->scrollTo(index);
+            grid_->edit(index);
             break;
         }
     }
-    return false;
 }
 
-void TableDataWidget::close_open_editor()
+void TableDataWidget::delete_selected_rows()
 {
-    if (!grid_) {
+    if (!saving_) {
+        prepare_for_model_reset();
+        model_->deleteRows(selected_rows());
+    }
+}
+
+void TableDataWidget::set_selected_cells(const QString& text, bool isNull)
+{
+    const int column = grid_->currentIndex().column();
+    for (const int row : selected_rows()) {
+        if (!saving_ && model_->flags(model_->index(row, column)) & Qt::ItemIsEditable) {
+            model_->setCell(row, column, text, isNull);
+        }
+    }
+}
+
+void TableDataWidget::add_follow_actions(QMenu* menu, const QModelIndex& index)
+{
+    const auto names = column_names();
+    for (const auto& value : foreign_keys_) {
+        const auto key = value.toObject();
+        if (key.value("column").toString() != names.at(index.column()) || model_->cellIsNull(index.row(), index.column())) {
+            continue;
+        }
+        // A foreign key can span several columns, one entry each.
+        QJsonArray filters;
+        for (const auto& other : foreign_keys_) {
+            const auto part = other.toObject();
+            const int column = static_cast<int>(names.indexOf(part.value("column").toString()));
+            if (part.value("name") == key.value("name") && column >= 0) {
+                filters.append(QJsonObject{
+                    {"column", part.value("referenced_column")},
+                    {"operator", "equals"},
+                    {"value", model_->cellText(index.row(), column)},
+                });
+            }
+        }
+        const auto table = key.value("referenced_table").toString();
+        const QJsonObject target{
+            {"schema", key.value("referenced_schema")}, {"table", table}, {"filters", filters}};
+        connect(menu->addAction(tr("Go to Row in \"%1\"").arg(table)), &QAction::triggered, this,
+            [this, target]() { emit followRequested(target); });
+    }
+}
+
+void TableDataWidget::show_context_menu(const QPoint& pos)
+{
+    const auto index = grid_->indexAt(pos);
+    if (!index.isValid()) {
         return;
     }
-    // Disable new editors first so a focus change cannot open another one.
-    grid_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    if (focus_is_cell_editor()) {
-        // Let QAbstractItemView commit/close its own editor exactly once.
-        // Never call clearFocus() on arbitrary widgets — that triggers
-        // "commitData/closeEditor called with an editor that does not belong".
-        grid_->setFocus(Qt::OtherFocusReason);
+    if (!grid_->selectionModel()->isSelected(index)) {
+        grid_->selectRow(index.row());
+    }
+    grid_->selectionModel()->setCurrentIndex(index, QItemSelectionModel::NoUpdate);
+
+    QMenu menu(grid_);
+    const auto name = column_names().at(index.column());
+    const bool isNull = model_->cellIsNull(index.row(), index.column());
+    const auto text = model_->cellText(index.row(), index.column());
+    add_follow_actions(&menu, index);
+    if (isNull) {
+        menu.addAction(tr("Show Only NULL"), this, [=]() { add_filter(name, "is_null", {}); });
+        menu.addAction(tr("Hide NULL"), this, [=]() { add_filter(name, "is_not_null", {}); });
+    } else {
+        menu.addAction(tr("Show Only This Value"), this, [=]() { add_filter(name, "equals", text); });
+        menu.addAction(tr("Hide This Value"), this, [=]() { add_filter(name, "not_equals", text); });
+    }
+    menu.addAction(tr("Filter \"%1\"...").arg(name), this, [=]() { add_filter_from_dialog(name); });
+    menu.addSeparator();
+    menu.addAction(tr("View Value..."), this, [=]() { emit openCellRequested(index); });
+    menu.addAction(tr("Copy Cell"), this, &TableDataWidget::copyCellRequested);
+    menu.addAction(tr("Copy Row as JSON"), this, &TableDataWidget::copyRowJsonRequested);
+    menu.addAction(tr("Copy Row as CSV"), this, &TableDataWidget::copyRowCsvRequested);
+    menu.addSeparator();
+    if (!saving_) {
+        if (model_->flags(index) & Qt::ItemIsEditable) {
+            menu.addAction(tr("Set NULL\tCtrl+Backspace"), this, [this]() { set_selected_cells({}, true); });
+            menu.addAction(tr("Set Empty Text"), this, [this]() { set_selected_cells({}, false); });
+        }
+        menu.addSeparator();
+        if (model_->rowState(index.row()) != ResultTableModel::RowState::Added) {
+            menu.addAction(tr("Edit in Form..."), this, &TableDataWidget::editInFormRequested);
+        }
+        menu.addAction(tr("Duplicate Row"), this, [=]() { add_row(index.row()); });
+        menu.addAction(tr("Delete Rows\tDel"), this, &TableDataWidget::delete_selected_rows);
+        if (model_->rowState(index.row()) != ResultTableModel::RowState::Unchanged) {
+            menu.addAction(tr("Undo Changes to Row"), this, [=]() { model_->revertRow(index.row()); });
+        }
+    }
+    menu.exec(grid_->viewport()->mapToGlobal(pos));
+}
+
+void TableDataWidget::update_change_buttons()
+{
+    const int count = model_->changedRowCount();
+    save_button_->setVisible(count > 0 || saving_);
+    save_button_->setText(saving_ ? tr("Stop") : count == 1 ? tr("Save 1 Row") : tr("Save %1 Rows").arg(count));
+    discard_button_->setVisible(count > 0 && !saving_);
+}
+
+void TableDataWidget::set_saving(bool saving)
+{
+    saving_ = saving;
+    grid_->setEnabled(!saving);
+    for (auto* action : edit_actions_) {
+        action->setEnabled(!saving);
+    }
+    spinner_->setVisible(saving);
+    update_change_buttons();
+}
+
+void TableDataWidget::set_counting(bool counting)
+{
+    counting_ = counting;
+    count_button_->setText(counting ? tr("Stop") : tr("Count Rows"));
+    if (counting) {
+        count_label_->setText(tr("Counting..."));
     }
 }
 
-void TableDataWidget::commit_current_editor()
+void TableDataWidget::show_count(qint64 count)
 {
-    // Commit any open cell editor so its typed value is written into the model
-    // before save/cancel reads model state.
-    close_open_editor();
+    count_label_->setText(count < 0 ? QString()
+            : count == 1            ? tr("1 row in total")
+                                    : tr("%1 rows in total").arg(QLocale().toString(count)));
 }
 
 void TableDataWidget::prepare_for_model_reset()
 {
-    // Must close editors before beginResetModel / clear, otherwise Qt may call
-    // commitData/closeEditor on a stale editor and crash.
-    if (editing_row_ >= 0) {
-        exit_edit_mode(false);
-    } else {
-        close_open_editor();
+    // An open editor belongs to the viewport. Moving the focus lets the view commit and close
+    // it before its row disappears.
+    const auto* focus = QApplication::focusWidget();
+    if (focus && focus != grid_->viewport() && grid_->viewport()->isAncestorOf(focus)) {
+        grid_->setFocus(Qt::OtherFocusReason);
     }
-}
-
-bool TableDataWidget::cell_is_editable(int row, int column) const
-{
-    if (!structure_model_ || row < 0 || column < 0) {
-        return false;
-    }
-    if (column >= structure_model_->rowCount()) {
-        return false;
-    }
-    return lith_table::column_is_inline_editable(structure_model_, column, driver_);
-}
-
-void TableDataWidget::enter_edit_mode(int row)
-{
-    if (!model_ || row < 0 || row >= model_->rowCount()) {
-        return;
-    }
-    if (editing_row_ == row) {
-        return;
-    }
-    if (editing_row_ >= 0) {
-        revert_row(editing_row_);
-    }
-
-    editing_row_ = row;
-    model_->captureOriginals(row);
-    QVector<bool> columnEditable;
-    columnEditable.reserve(model_->columnCount());
-    for (int column = 0; column < model_->columnCount(); ++column) {
-        columnEditable.append(cell_is_editable(row, column));
-    }
-    model_->setRowEditable(row, true, columnEditable);
-
-    if (delegate_) {
-        delegate_->set_editing_row(row);
-    }
-    grid_->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
-    grid_->setSelectionBehavior(QAbstractItemView::SelectItems);
-    grid_->setSelectionMode(QAbstractItemView::SingleSelection);
-    if (grid_->selectionModel()) {
-        grid_->selectionModel()->clearSelection();
-        // Focus the double-clicked cell when possible via current index.
-        if (grid_->currentIndex().isValid() && grid_->currentIndex().row() == row) {
-            grid_->selectionModel()->setCurrentIndex(
-                grid_->currentIndex(),
-                QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Current);
-        }
-    }
-    grid_->resizeRowToContents(row);
-    // Viewport refresh for delegate highlight without another metadata write loop.
-    grid_->viewport()->update();
-    update_save_cancel_visibility();
-}
-
-void TableDataWidget::exit_edit_mode(bool save)
-{
-    if (editing_row_ < 0) {
-        close_open_editor();
-        return;
-    }
-    const int row = editing_row_;
-
-    // Close the active editor while the row is still valid in the model.
-    close_open_editor();
-
-    editing_row_ = -1;
-    if (delegate_) {
-        delegate_->set_editing_row(-1);
-    }
-
-    if (model_ && row >= 0 && row < model_->rowCount()) {
-        if (!save) {
-            revert_row(row);
-        }
-        model_->clearEditMetadata(row);
-        if (grid_) {
-            grid_->resizeRowToContents(row);
-        }
-    }
-
-    if (grid_) {
-        grid_->setSelectionBehavior(QAbstractItemView::SelectRows);
-        grid_->setSelectionMode(QAbstractItemView::ExtendedSelection);
-        grid_->viewport()->update();
-    }
-    update_save_cancel_visibility();
-}
-
-void TableDataWidget::mark_cell_dirty(const QModelIndex& index)
-{
-    if (editing_row_ < 0 || index.row() != editing_row_ || !model_) {
-        return;
-    }
-    const auto original = model_->cellOriginalText(index.row(), index.column());
-    const auto current = model_->cellText(index.row(), index.column());
-    const bool dirty = current != original;
-    // setData no-ops when unchanged, avoiding dataChanged re-entrancy.
-    model_->setData(index, dirty, lith_table::RoleCellDirty);
-    model_->setData(
-        index,
-        dirty ? tr("Original: %1").arg(original.isEmpty() ? QStringLiteral("NULL") : original) : QString(),
-        Qt::ToolTipRole);
-}
-
-void TableDataWidget::revert_row(int row)
-{
-    if (!model_ || row < 0 || row >= model_->rowCount()) {
-        return;
-    }
-    model_->revertRow(row);
-}
-
-void TableDataWidget::update_dirty_tooltips(int row)
-{
-    if (!model_ || row < 0) {
-        return;
-    }
-    for (int column = 0; column < model_->columnCount(); ++column) {
-        const auto original = model_->cellOriginalText(row, column);
-        const auto current = model_->cellText(row, column);
-        if (model_->cellIsDirty(row, column) && current != original) {
-            model_->setData(model_->index(row, column),
-                tr("Original: %1").arg(original.isEmpty() ? "NULL" : original),
-                Qt::ToolTipRole);
-        } else {
-            model_->setData(model_->index(row, column), QString(), Qt::ToolTipRole);
-        }
-    }
-}
-
-void TableDataWidget::update_save_cancel_visibility()
-{
-    const bool editing = editing_row_ >= 0;
-    save_button_->setVisible(editing);
-    cancel_button_->setVisible(editing);
-    int dirtyCount = 0;
-    if (editing && model_) {
-        for (int column = 0; column < model_->columnCount(); ++column) {
-            if (model_->cellIsDirty(editing_row_, column)) {
-                ++dirtyCount;
-            }
-        }
-    }
-    save_button_->setEnabled(editing && dirtyCount > 0);
-    if (status_label_ && editing) {
-        if (dirtyCount == 0) {
-            status_label_->setText(tr("Editing row %1 — no changes yet").arg(editing_row_ + 1));
-        } else {
-            status_label_->setText(
-                tr("Editing row %1 — %n changed cell(s)", "", dirtyCount).arg(editing_row_ + 1)
-            );
-        }
-    }
-}
-
-bool TableDataWidget::eventFilter(QObject* watched, QEvent* event)
-{
-    // Keyboard shortcuts for inline editing: Enter/Return commits the current
-    // editor and saves; Escape cancels. Only active while inline editing.
-    if (watched == grid_->viewport() && event->type() == QEvent::KeyPress && editing_row_ >= 0) {
-        auto* keyEvent = static_cast<QKeyEvent*>(event);
-        if (keyEvent->key() == Qt::Key_Return || keyEvent->key() == Qt::Key_Enter) {
-            // Only intercept Enter when a cell editor is open (the editor is the
-            // viewport's focus widget); otherwise let the view handle navigation.
-            if (grid_->viewport()->focusWidget() != nullptr) {
-                commit_current_editor();
-                emit inlineEditSaveRequested(editing_row_);
-                return true;
-            }
-        } else if (keyEvent->key() == Qt::Key_Escape) {
-            commit_current_editor();
-            emit inlineEditCancelRequested(editing_row_);
-            return true;
-        }
-    }
-    return QWidget::eventFilter(watched, event);
 }

@@ -77,10 +77,16 @@ qt_add_executable(lithedb-qt
     src/dialogs/column_dialog.h
     src/dialogs/create_table_dialog.cpp
     src/dialogs/create_table_dialog.h
+    src/dialogs/export_dialog.cpp
+    src/dialogs/export_dialog.h
+    src/dialogs/filter_dialog.cpp
+    src/dialogs/filter_dialog.h
     src/dialogs/foreign_key_dialog.cpp
     src/dialogs/foreign_key_dialog.h
     src/dialogs/history_dialog.cpp
     src/dialogs/history_dialog.h
+    src/dialogs/import_dialog.cpp
+    src/dialogs/import_dialog.h
     src/dialogs/index_dialog.cpp
     src/dialogs/index_dialog.h
     src/dialogs/preferences_dialog.cpp
@@ -91,6 +97,8 @@ qt_add_executable(lithedb-qt
     src/dialogs/sql_preview_dialog.h
     src/dialogs/shortcuts_dialog.cpp
     src/dialogs/shortcuts_dialog.h
+    src/dialogs/transfer_dialog.cpp
+    src/dialogs/transfer_dialog.h
     src/dialogs/create_database_dialog.cpp
     src/dialogs/create_database_dialog.h
     src/dialogs/drop_database_dialog.cpp
@@ -98,6 +106,7 @@ qt_add_executable(lithedb-qt
     src/main.cpp
     src/mainwindow/mainwindow_chrome.cpp
     src/mainwindow/mainwindow_connections.cpp
+    src/mainwindow/mainwindow_data.cpp
     src/mainwindow/mainwindow_editor.cpp
     src/mainwindow/mainwindow_query.cpp
     src/mainwindow/mainwindow_schema.cpp

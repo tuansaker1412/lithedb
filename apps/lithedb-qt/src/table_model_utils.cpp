@@ -116,30 +116,6 @@ QString cell_text_at(const QAbstractItemModel* model, int row, int column)
     return model->index(row, column).data(Qt::DisplayRole).toString();
 }
 
-std::optional<qulonglong> parse_rows_affected_payload(const QByteArray& output)
-{
-    const auto trimmed = QString::fromUtf8(output).trimmed();
-    if (trimmed.isEmpty()) {
-        return std::nullopt;
-    }
-
-    bool ok = false;
-    const auto rowsAffected = trimmed.toULongLong(&ok);
-    if (ok) {
-        return rowsAffected;
-    }
-
-    const auto jsonDoc = QJsonDocument::fromJson(output);
-    if (jsonDoc.isObject()) {
-        const auto value = jsonDoc.object().value("rows_affected");
-        if (value.isDouble()) {
-            return static_cast<qulonglong>(value.toDouble());
-        }
-    }
-
-    return std::nullopt;
-}
-
 QString escape_csv_field(const QString& field)
 {
     if (field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r')) {
@@ -340,24 +316,6 @@ bool structure_column_is_primary_key(const QStandardItemModel* structureModel, i
     return item && item->text() == "PK";
 }
 
-bool structure_column_is_auto_increment(const QStandardItemModel* structureModel, int row)
-{
-    if (!structureModel || row < 0 || row >= structureModel->rowCount()) {
-        return false;
-    }
-    auto* item = structureModel->item(row, 5);
-    return item && item->text() == "Yes";
-}
-
-bool structure_column_is_nullable(const QStandardItemModel* structureModel, int row)
-{
-    if (!structureModel || row < 0 || row >= structureModel->rowCount()) {
-        return false;
-    }
-    auto* item = structureModel->item(row, 3);
-    return item && item->text() != "No";
-}
-
 QString structure_column_name(const QStandardItemModel* structureModel, int row)
 {
     if (!structureModel || row < 0 || row >= structureModel->rowCount()) {
@@ -374,28 +332,6 @@ QString structure_column_data_type(const QStandardItemModel* structureModel, int
     }
     auto* item = structureModel->item(row, 2);
     return item ? item->text() : QString();
-}
-
-bool column_is_inline_editable(
-    const QStandardItemModel* structureModel,
-    int row,
-    const QString& driver
-)
-{
-    Q_UNUSED(driver)
-    if (!structureModel || row < 0 || row >= structureModel->rowCount()) {
-        return false;
-    }
-    if (structure_column_is_primary_key(structureModel, row)) {
-        return false;
-    }
-    if (structure_column_is_auto_increment(structureModel, row)) {
-        return false;
-    }
-    if (is_binary_type(structure_column_data_type(structureModel, row))) {
-        return false;
-    }
-    return true;
 }
 
 } // namespace lith_table

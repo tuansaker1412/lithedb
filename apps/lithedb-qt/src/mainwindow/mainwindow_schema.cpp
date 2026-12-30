@@ -385,6 +385,12 @@ void MainWindow::handle_schema_action(SchemaAction action, const QModelIndex& in
     case SchemaAction::NewTable:
         open_change_form(new CreateTableDialog(target, this));
         break;
+    case SchemaAction::Export:
+        open_export_dialog(target);
+        break;
+    case SchemaAction::Import:
+        open_import_dialog(target);
+        break;
     case SchemaAction::RenameTable: {
         bool accepted = false;
         const auto name = QInputDialog::getText(
@@ -485,6 +491,10 @@ void MainWindow::open_foreign_key_form(const TableTarget& target, const QStringL
 
 void MainWindow::review_change(const TableTarget& target, const QJsonObject& change, SchemaChangeDialog* form)
 {
+    // The table is reloaded or closed afterwards, which would drop unsaved rows.
+    if (!confirm_discard_rows(open_table_page(target))) {
+        return;
+    }
     if (form) {
         form->set_busy(true);
     }
@@ -574,7 +584,7 @@ void MainWindow::open_change_preview(
             }
             open_sql_in_new_tab(target, sql);
         });
-    const auto session = QString("ddl-%1").arg(++next_change_number_);
+    const auto session = QString("job-%1").arg(++next_job_number_);
     connect(dialog, &SqlPreviewDialog::stopRequested, this, [session]() {
         BridgeClient::instance()->send_command("cancel-query", {session}, nullptr);
     });
@@ -624,12 +634,7 @@ void MainWindow::finish_change(const TableTarget& target, const QJsonObject& cha
         reload_schema_branches(target);
     }
 
-    TablePageWidget* page = nullptr;
-    for (int index = 0; index < data_tabs_->count() && !page; ++index) {
-        if (data_tabs_->widget(index)->property("tabKey").toString() == target.key()) {
-            page = qobject_cast<TablePageWidget*>(data_tabs_->widget(index));
-        }
-    }
+    auto* page = open_table_page(target);
     if (!page) {
         return;
     }
@@ -648,10 +653,8 @@ void MainWindow::finish_change(const TableTarget& target, const QJsonObject& cha
         }
         return;
     }
-    // Sorting by a column that is gone would make the reload fail.
-    auto* sort = page->data_widget()->sort_column_input();
-    if (sort->text().trimmed() == change.value("column").toString()) {
-        sort->clear();
+    if (action == "drop_column" || change.contains("new_name")) {
+        page->data_widget()->forget_column(change.value("column").toString());
     }
     load_table_page(page);
 }

@@ -1,3 +1,5 @@
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,10 +75,17 @@ pub trait QueryCanceller: Send + Sync {
     async fn cancel(&self) -> Result<(), String>;
 }
 
+/// Receives the rows of a result one by one, so its size does not matter.
+pub trait RowSink: Send {
+    fn row(&mut self, values: Vec<Option<String>>) -> Result<(), String>;
+}
+
 /// A dedicated database connection whose state survives between statements.
 #[async_trait]
 pub trait QuerySession: Send {
     async fn run(&mut self, sql: &str, max_rows: u64) -> Result<QueryResult, QueryError>;
+    /// Passes every row to `sink`. After an error from the sink the session must be closed.
+    async fn stream(&mut self, sql: &str, sink: &mut dyn RowSink) -> Result<(), QueryError>;
     /// With auto-commit off, the next statement opens a transaction that stays open until
     /// the user commits or rolls back.
     async fn set_autocommit(&mut self, enabled: bool) -> Result<(), QueryError>;
@@ -97,11 +106,29 @@ pub async fn run_cancellable(
     session: &mut dyn QuerySession,
     sql: &str,
     max_rows: u64,
-    mut signal: watch::Receiver<bool>,
+    signal: watch::Receiver<bool>,
 ) -> Result<QueryResult, QueryError> {
     let canceller = session.canceller();
-    let mut run = session.run(sql, max_rows);
+    cancellable(canceller, session.run(sql, max_rows), signal).await
+}
 
+pub async fn stream_cancellable(
+    session: &mut dyn QuerySession,
+    sql: &str,
+    sink: &mut dyn RowSink,
+    signal: watch::Receiver<bool>,
+) -> Result<(), QueryError> {
+    let canceller = session.canceller();
+    cancellable(canceller, session.stream(sql, sink), signal).await
+}
+
+type Running<'a, T> = Pin<Box<dyn Future<Output = Result<T, QueryError>> + Send + 'a>>;
+
+async fn cancellable<T>(
+    canceller: Arc<dyn QueryCanceller>,
+    mut run: Running<'_, T>,
+    mut signal: watch::Receiver<bool>,
+) -> Result<T, QueryError> {
     tokio::select! {
         biased;
         result = &mut run => return result,
@@ -164,6 +191,15 @@ pub async fn run_changes(
     if !transactional {
         return result;
     }
+    finish_transaction(session, result, &signal).await
+}
+
+/// Commits after a success and rolls back after a failure or a late cancellation.
+pub(crate) async fn finish_transaction(
+    session: &mut dyn QuerySession,
+    mut result: Result<(), QueryError>,
+    signal: &watch::Receiver<bool>,
+) -> Result<(), QueryError> {
     if result.is_ok() {
         result = if *signal.borrow() {
             Err(QueryError::Cancelled("Cancelled".to_string()))
@@ -362,6 +398,26 @@ macro_rules! collect_rows {
     }};
 }
 pub(crate) use collect_rows;
+
+macro_rules! stream_rows {
+    ($stream:expr, $row_to_strings:path, $sink:expr) => {{
+        let mut stream = $stream;
+        let mut count: u32 = 0;
+        while let Some(item) = stream.try_next().await? {
+            let sqlx::Either::Right(row) = item else {
+                continue;
+            };
+            $sink
+                .row($row_to_strings(&row))
+                .map_err(QueryError::Failed)?;
+            count = count.wrapping_add(1);
+            if count % $crate::db::session::YIELD_EVERY == 0 {
+                tokio::task::yield_now().await;
+            }
+        }
+    }};
+}
+pub(crate) use stream_rows;
 
 #[cfg(test)]
 mod tests {

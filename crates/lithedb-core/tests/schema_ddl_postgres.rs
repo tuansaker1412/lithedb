@@ -10,6 +10,7 @@ use common::{apply, change, connect, object, plan, run, scalar, server_config};
 use lithedb_core::config::connection::DriverType;
 use lithedb_core::db::catalog::{ObjectGroup, ObjectKind, TableRef};
 use lithedb_core::db::driver::{CellValue, DatabaseDriver};
+use lithedb_core::db::rows::{RowChange, TableQuery};
 use lithedb_core::db::session::{run_changes, QueryError, QuerySession};
 use serde_json::json;
 use tokio::sync::watch;
@@ -56,17 +57,43 @@ async fn postgres_same_table_name_in_two_schemas_test() {
     };
     let id = [cell("id", "integer", "1")];
     let row = [cell("id", "integer", "1"), cell("only_a", "text", "a")];
-    assert_eq!(driver.insert_row(&table, &row).await, Ok(1));
+    assert_eq!(
+        driver
+            .save_rows(
+                &table,
+                &[RowChange::Insert {
+                    values: row.to_vec()
+                }]
+            )
+            .await,
+        Ok(1)
+    );
     let edit = [cell("only_a", "text", "b")];
-    assert_eq!(driver.update_row(&table, &edit, &id).await, Ok(1));
+    assert_eq!(
+        driver
+            .save_rows(
+                &table,
+                &[RowChange::Update {
+                    values: edit.to_vec(),
+                    keys: id.to_vec()
+                }]
+            )
+            .await,
+        Ok(1)
+    );
 
     let data = driver
-        .fetch_table_data(&table, 0, 10, Some(("id", true)))
+        .fetch_table_data(&table, &TableQuery::sorted_by("id"), 0, 10)
         .await
         .expect("data");
     assert_eq!(data.columns, ["id", "only_a"]);
     assert_eq!(data.rows[0][1].as_deref(), Some("b"));
-    assert_eq!(driver.delete_row(&table, &id).await, Ok(1));
+    assert_eq!(
+        driver
+            .save_rows(&table, &[RowChange::Delete { keys: id.to_vec() }])
+            .await,
+        Ok(1)
+    );
     let public = scalar(session.as_mut(), "SELECT count(*) FROM public.same_name").await;
     assert_eq!(public, "1");
 

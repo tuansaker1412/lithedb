@@ -22,7 +22,6 @@
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
-#include <QShortcut>
 #include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardItem>
@@ -594,14 +593,6 @@ void MainWindow::seed_sidebar()
         if (item->data(RoleKind).toString() == "connection"
             && !connected_connection_ids_.contains(item->data(RoleConnectionId).toString())) {
             connect_selected_connection();
-        }
-    });
-    auto* deleteShortcut = new QShortcut(QKeySequence::Delete, tree);
-    connect(deleteShortcut, &QShortcut::activated, this, [this]() {
-        auto* tablePage = current_table_page();
-        auto* resultGrid = tablePage ? tablePage->data_widget()->grid() : nullptr;
-        if (resultGrid && resultGrid->hasFocus() && resultGrid->selectionModel() && resultGrid->selectionModel()->hasSelection()) {
-            delete_current_row();
         }
     });
     connect(sidebar_, &ConnectionSidebarWidget::refreshSchemaRequested, this, [this]() { refresh_schema(); });

@@ -9,6 +9,7 @@ use std::time::Duration;
 use common::{cancel_after, connect, run, scalar, server_config};
 use lithedb_core::config::connection::{ConnectionConfig, DriverType};
 use lithedb_core::db::driver::CellValue;
+use lithedb_core::db::rows::{RowChange, TableQuery};
 use lithedb_core::db::session::{QueryError, TransactionState};
 
 const SLOW: &str = "SELECT count(*) FROM information_schema.columns a \
@@ -139,15 +140,41 @@ async fn mysql_row_crud_test() {
         .expect("create");
     let key = [cell("id", "int", "1")];
     let row = [cell("id", "int", "1"), cell("name", "varchar", "a")];
-    assert_eq!(driver.insert_row(&table.into(), &row).await, Ok(1));
+    assert_eq!(
+        driver
+            .save_rows(
+                &table.into(),
+                &[RowChange::Insert {
+                    values: row.to_vec()
+                }]
+            )
+            .await,
+        Ok(1)
+    );
     let change = [cell("name", "varchar", "b")];
-    assert_eq!(driver.update_row(&table.into(), &change, &key).await, Ok(1));
+    assert_eq!(
+        driver
+            .save_rows(
+                &table.into(),
+                &[RowChange::Update {
+                    values: change.to_vec(),
+                    keys: key.to_vec()
+                }]
+            )
+            .await,
+        Ok(1)
+    );
     let data = driver
-        .fetch_table_data(&table.into(), 0, 10, Some(("id", true)))
+        .fetch_table_data(&table.into(), &TableQuery::sorted_by("id"), 0, 10)
         .await
         .expect("fetch");
     assert_eq!(data.rows[0][1].as_deref(), Some("b"));
-    assert_eq!(driver.delete_row(&table.into(), &key).await, Ok(1));
+    assert_eq!(
+        driver
+            .save_rows(&table.into(), &[RowChange::Delete { keys: key.to_vec() }])
+            .await,
+        Ok(1)
+    );
     driver
         .execute_query(&format!("DROP TABLE {table}"))
         .await
@@ -239,7 +266,7 @@ async fn mysql_reads_catalog_and_text_test() {
         Some("tiếng Việt".to_string()),
     ];
     let page = driver
-        .fetch_table_data(&table.into(), 0, 10, None)
+        .fetch_table_data(&table.into(), &TableQuery::default(), 0, 10)
         .await
         .expect("page");
     assert_eq!(page.rows[0], expected);

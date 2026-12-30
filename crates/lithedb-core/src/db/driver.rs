@@ -1,8 +1,12 @@
 use async_trait::async_trait;
+use serde::Deserialize;
+use tokio::sync::watch;
 
 pub use crate::config::connection::{ConnectionConfig, DriverType};
+use crate::config::settings;
 use crate::db::catalog::{CompletionColumn, DbObject, ObjectGroup, SchemaInfo, TableRef};
 use crate::db::ddl::SchemaChange;
+use crate::db::rows::{save_rows, select_sql, RowChange, Select, TableQuery};
 use crate::db::session::QuerySession;
 
 #[derive(Debug, Clone)]
@@ -12,6 +16,8 @@ pub struct ColumnInfo {
     pub nullable: bool,
     pub is_primary_key: bool,
     pub auto_increment: bool,
+    /// Computed by the database, so it cannot be written.
+    pub generated: bool,
     /// The default as SQL, for example `'new'` or `now()`.
     pub default_value: Option<String>,
 }
@@ -45,10 +51,12 @@ pub struct QueryResult {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct CellValue {
     pub column: String,
+    #[serde(default)]
     pub data_type: String,
+    #[serde(default)]
     pub value: Option<String>,
 }
 
@@ -139,25 +147,52 @@ pub trait DatabaseDriver: Send + Sync {
         database: &str,
         table: &TableRef,
     ) -> Result<Vec<IndexInfo>, String>;
-    async fn execute_query(&self, sql: &str) -> Result<QueryResult, String>;
+    fn driver_type(&self) -> DriverType;
+    /// Runs a statement and keeps at most `max_rows` rows.
+    async fn execute_limited(&self, sql: &str, max_rows: u64) -> Result<QueryResult, String>;
+    async fn execute_query(&self, sql: &str) -> Result<QueryResult, String> {
+        self.execute_limited(sql, settings::max_query_rows()).await
+    }
     /// Opens a dedicated connection to `database`, or to the configured one when empty.
     async fn open_session(&self, database: &str) -> Result<Box<dyn QuerySession>, String>;
+    /// The SQL that reads the rows of a table, counts them or exports them.
+    async fn table_sql(
+        &self,
+        table: &TableRef,
+        query: &TableQuery,
+        select: Select,
+    ) -> Result<String, String> {
+        let columns = self.list_columns("", table).await?;
+        select_sql(
+            &self.driver_type(),
+            table,
+            &columns,
+            &columns,
+            query,
+            select,
+        )
+    }
     async fn fetch_table_data(
         &self,
         table: &TableRef,
+        query: &TableQuery,
         offset: u64,
         limit: u64,
-        order_by: Option<(&str, bool)>,
-    ) -> Result<QueryResult, String>;
+    ) -> Result<QueryResult, String> {
+        let select = Select::Page { offset, limit };
+        let sql = self.table_sql(table, query, select).await?;
+        self.execute_limited(&sql, limit).await
+    }
+    /// Saves all changes in one transaction, or none of them.
+    async fn save_rows(&self, table: &TableRef, changes: &[RowChange]) -> Result<u64, String> {
+        let mut session = self.open_session("").await?;
+        let (_sender, signal) = watch::channel(false);
+        let driver = self.driver_type();
+        let result = save_rows(session.as_mut(), &driver, table, changes, signal).await;
+        session.close().await;
+        result.map_err(|failure| failure.error.into_message())
+    }
     async fn use_database(&self, database: &str) -> Result<(), String>;
-    async fn insert_row(&self, table: &TableRef, values: &[CellValue]) -> Result<u64, String>;
-    async fn update_row(
-        &self,
-        table: &TableRef,
-        changes: &[CellValue],
-        keys: &[CellValue],
-    ) -> Result<u64, String>;
-    async fn delete_row(&self, table: &TableRef, keys: &[CellValue]) -> Result<u64, String>;
     async fn create_database(&self, name: &str) -> Result<(), String>;
     async fn drop_database(&self, name: &str) -> Result<(), String>;
 }

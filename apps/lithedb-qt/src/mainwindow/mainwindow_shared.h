@@ -12,7 +12,7 @@ namespace lith_mainwindow {
 inline constexpr int MinSidebarWidth = 220;
 inline constexpr int MinWorkspaceWidth = 420;
 inline constexpr int MinQueryPaneHeight = 180;
-inline constexpr int MinResultPaneHeight = 220;
+inline constexpr int MinResultPaneHeight = 330;
 inline constexpr int ConnectTimeoutMs = 15000;
 
 QString query_result_title(const QString& sql);

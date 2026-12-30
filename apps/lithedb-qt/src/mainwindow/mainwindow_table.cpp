@@ -6,7 +6,6 @@
 #include "../models/connection_tree_roles.h"
 #include "../dialogs/column_dialog.h"
 #include "../dialogs/index_dialog.h"
-#include "../row_editor_dialog.h"
 #include "../table_model_utils.h"
 #include "../ui_helpers.h"
 
@@ -35,7 +34,9 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QProgressBar>
+#include <QComboBox>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardItem>
 #include <QStandardItemModel>
@@ -46,9 +47,19 @@
 
 using namespace lith_models;
 
-void MainWindow::load_table_content(const TableTarget& target)
+void MainWindow::load_table_content(const TableTarget& target, const QJsonObject& query)
 {
+    auto* open = open_table_page(target);
+    if (open && open->data_widget()->has_changes()) {
+        data_tabs_->setCurrentWidget(open);
+        if (query.isEmpty() || !confirm_discard_rows(open)) {
+            return;
+        }
+    }
     auto* tablePage = ensure_table_tab(target);
+    if (!query.isEmpty()) {
+        tablePage->data_widget()->set_query(query);
+    }
     tablePage->set_current_page(0);
     sync_current_table_page();
     data_stack_->setCurrentIndex(1);
@@ -57,21 +68,14 @@ void MainWindow::load_table_content(const TableTarget& target)
 
 void MainWindow::reload_current_table()
 {
-    if (current_connection_id_.isEmpty() || current_table_.isEmpty()) {
+    auto* page = current_table_page();
+    if (!page) {
         status_label_->setText("No table selected");
         return;
     }
-    load_current_table_page();
-}
-
-void MainWindow::apply_current_sort()
-{
-    if (current_connection_id_.isEmpty() || current_table_.isEmpty()) {
-        status_label_->setText("No table selected");
-        return;
+    if (confirm_discard_rows(page)) {
+        load_table_page(page);
     }
-    current_table_page_ = 0;
-    load_current_table_page();
 }
 
 void MainWindow::sync_current_table_page()
@@ -106,45 +110,33 @@ TablePageWidget* MainWindow::ensure_table_tab(const TableTarget& target)
 
     install_resize_tracking(tablePage);
     connect(tablePage->data_widget(), &TableDataWidget::reloadRequested, this, [this]() { reload_current_table(); });
-    connect(tablePage->data_widget(), &TableDataWidget::previousPageRequested, this, [this]() {
-        if (current_table_page_ == 0) {
-            return;
+    const auto go_to_page = [this, tablePage](qint64 step) {
+        if (confirm_discard_rows(tablePage)) {
+            current_table_page_ = tablePage->current_page() + step;
+            load_current_table_page();
         }
-        current_table_page_ -= 1;
-        load_current_table_page();
+    };
+    connect(tablePage->data_widget(), &TableDataWidget::previousPageRequested, this, [tablePage, go_to_page]() {
+        if (tablePage->current_page() > 0) {
+            go_to_page(-1);
+        }
     });
-    connect(tablePage->data_widget(), &TableDataWidget::nextPageRequested, this, [this]() {
-        current_table_page_ += 1;
-        load_current_table_page();
-    });
-    connect(tablePage->data_widget(), &TableDataWidget::applySortRequested, this, [this]() { apply_current_sort(); });
+    connect(tablePage->data_widget(), &TableDataWidget::nextPageRequested, this, [go_to_page]() { go_to_page(1); });
     connect(tablePage->data_widget(), &TableDataWidget::copyCellRequested, this, [this]() { copy_selected_cell(); });
     connect(tablePage->data_widget(), &TableDataWidget::copyRowJsonRequested, this, [this]() { copy_selected_row_json(); });
     connect(tablePage->data_widget(), &TableDataWidget::copyRowCsvRequested, this, [this]() { copy_selected_row_csv(); });
-    connect(tablePage->data_widget(), &TableDataWidget::exportCsvRequested, this, [this]() { export_current_table_csv(); });
+    connect_data_actions(tablePage);
     connect(tablePage->data_widget(), &TableDataWidget::openCellRequested, this, [this, tablePage](const QModelIndex& index) {
         open_cell_value_dialog(tablePage->data_widget()->grid(), tablePage->data_widget()->model(), index, true);
     });
-    connect(tablePage->data_widget(), &TableDataWidget::insertRowRequested, this, [this]() { insert_current_row(); });
-    connect(tablePage->data_widget(), &TableDataWidget::duplicateRowRequested, this, [this]() { duplicate_current_row(); });
-    connect(tablePage->data_widget(), &TableDataWidget::editRowRequested, this, [this]() { edit_current_row(); });
-    connect(tablePage->data_widget(), &TableDataWidget::deleteRowRequested, this, [this]() { delete_current_row(); });
-    connect(tablePage->data_widget(), &TableDataWidget::contextEditRequested, this, [this]() { edit_current_row(); });
-    connect(tablePage->data_widget(), &TableDataWidget::contextDuplicateRequested, this, [this]() { duplicate_current_row(); });
-    connect(tablePage->data_widget(), &TableDataWidget::contextDeleteRequested, this, [this]() { delete_current_row(); });
-    connect(tablePage->data_widget(), &TableDataWidget::inlineEditEnterRequested, this, [this, tablePage](const QModelIndex& index) {
-        begin_inline_edit(tablePage, index.row());
-    });
-    connect(tablePage->data_widget(), &TableDataWidget::inlineEditSaveRequested, this, [this, tablePage](int row) {
-        commit_inline_edit(tablePage, row);
-    });
-    connect(tablePage->data_widget(), &TableDataWidget::inlineEditCancelRequested, this, [this, tablePage](int row) {
-        tablePage->data_widget()->exit_edit_mode(false);
-        status_label_->setText("Edit cancelled");
-    });
-    connect(tablePage->data_widget(), &TableDataWidget::pageSizeChanged, this, [this](int new_size) {
+    connect(tablePage->data_widget(), &TableDataWidget::pageSizeChanged, this, [this, tablePage](int new_size) {
+        if (!confirm_discard_rows(tablePage)) {
+            const QSignalBlocker blocker(tablePage->data_widget()->page_size_combo());
+            tablePage->data_widget()->page_size_combo()->setCurrentText(QString::number(current_table_page_size_));
+            return;
+        }
         current_table_page_size_ = new_size;
-        current_table_page_ = 0;  // Reset to first page when changing page size
+        current_table_page_ = 0;
         load_current_table_page();
     });
     connect(tablePage->structure_widget(), &TableStructureWidget::reloadRequested, this, [this]() { reload_current_table(); });
@@ -236,12 +228,12 @@ void MainWindow::load_table_page(TablePageWidget* page)
     const auto target = page->target();
     const auto name = target.display_name();
     const auto number = page->current_page();
-    const auto pageSize = current_table_page_size_;
+    const auto pageSize = page->data_widget()->page_size_combo()->currentText().toULongLong();
+    const int load = page->begin_load();
     // Prevent commitData/closeEditor on a dying editor when the model resets.
     page->data_widget()->prepare_for_model_reset();
 
-    const auto sortColumn = page->data_widget()->sort_column_input()->text().trimmed();
-    const auto sortAsc = page->data_widget()->sort_direction_toggle()->isChecked();
+    const auto query = page->data_widget()->query();
     status_label_->setText(QString("Loading %1 page %2...").arg(name).arg(number + 1));
     set_table_page_loading(page, true, QString("Loading page %1...").arg(number + 1));
     if (status_progress_) {
@@ -249,19 +241,20 @@ void MainWindow::load_table_page(TablePageWidget* page)
     }
     const QJsonArray fetchArgs{
         target.connection_id, target.database, target.reference(), QString::number(number),
-        QString::number(pageSize), sortColumn, sortAsc ? "true" : "false"};
+        QString::number(pageSize), query};
     BridgeClient::instance()->send_command("fetch-table", fetchArgs,
-        [this, target, name, number, pageSize, page = QPointer<TablePageWidget>(page)](const QJsonObject& response) {
+        [this, target, name, number, pageSize, query, load, page = QPointer<TablePageWidget>(page)](const QJsonObject& response) {
             if (status_progress_) {
                 status_progress_->hide();
             }
-            if (!page) {
+            if (!page || page->current_load() != load) {
                 return;
             }
             if (response.contains("error")) {
                 const auto err = response.value("error").toString();
                 status_label_->setText("Load failed");
                 set_table_page_loading(page, false, "Load failed");
+                page->data_widget()->stack()->setCurrentIndex(page->data_widget()->model()->rowCount() == 0 ? 1 : 2);
                 QMessageBox::warning(this, "Load Table Failed", err);
                 return;
             }
@@ -272,6 +265,7 @@ void MainWindow::load_table_page(TablePageWidget* page)
             data->prepare_for_model_reset();
             // Progressive fill: first ~25 rows paint immediately, rest in batches.
             data->model()->setFromQueryPayload(resultObject.value("columns").toArray(), rows, true);
+            data->query_loaded(query);
             const int totalInPage = rows.size();
             data->stack()->setCurrentIndex(totalInPage == 0 ? 1 : 2);
             data->prev_button()->setEnabled(number > 0);
@@ -286,8 +280,8 @@ void MainWindow::load_table_page(TablePageWidget* page)
 
             BridgeClient::instance()->send_command("table-structure",
                 {target.connection_id, target.database, target.reference()},
-                [this, name, number, page, totalInPage](const QJsonObject& structResponse) {
-                    if (!page) {
+                [this, name, number, page, load, totalInPage](const QJsonObject& structResponse) {
+                    if (!page || page->current_load() != load) {
                         return;
                     }
                     if (!structResponse.contains("error")) {
@@ -348,8 +342,7 @@ void MainWindow::populate_structure_page(TablePageWidget* tablePage, const QJson
 
     // Keep the data widget in sync so inline editing knows which columns are
     // editable and how to validate edited values.
-    tablePage->data_widget()->set_structure_model(structureModel);
-    tablePage->data_widget()->set_driver(tablePage->driver());
+    tablePage->data_widget()->set_structure(structureModel, object.value("foreign_keys").toArray());
 
     foreignKeyModel->clear();
     foreignKeyModel->setHorizontalHeaderLabels({"Constraint", "Column", "References"});
@@ -533,7 +526,7 @@ void MainWindow::open_cell_value_dialog(
 
     dialog.exec();
     if (openRowEditor) {
-        edit_current_row();
+        edit_row_in_form(current_table_page());
     }
 }
 
@@ -551,7 +544,7 @@ void MainWindow::copy_selected_row_json()
     for (int column = 0; column < resultModel->columnCount(); ++column) {
         object.insert(
             resultModel->headerData(column, Qt::Horizontal).toString(),
-            resultModel->cellText(row, column)
+            resultModel->cellIsNull(row, column) ? QJsonValue() : QJsonValue(resultModel->cellText(row, column))
         );
     }
     QGuiApplication::clipboard()->setText(QJsonDocument(object).toJson(QJsonDocument::Compact));
@@ -570,383 +563,10 @@ void MainWindow::copy_selected_row_csv()
     const auto row = resultGrid->selectionModel()->selectedRows().first().row();
     QStringList values;
     for (int column = 0; column < resultModel->columnCount(); ++column) {
-        values.append(lith_table::escape_csv_field(resultModel->cellText(row, column)));
+        values.append(resultModel->cellIsNull(row, column)
+                ? QString()
+                : lith_table::escape_csv_field(resultModel->cellText(row, column)));
     }
     QGuiApplication::clipboard()->setText(values.join(","));
     status_label_->setText("Row copied as CSV");
-}
-
-void MainWindow::export_current_table_csv()
-{
-    auto* tablePage = current_table_page();
-    auto* resultModel = tablePage ? tablePage->data_widget()->model() : nullptr;
-    if (!resultModel) {
-        return;
-    }
-    const auto path = QFileDialog::getSaveFileName(this, "Export CSV", QString(), "CSV Files (*.csv)");
-    if (path.isEmpty()) {
-        return;
-    }
-    QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-        QMessageBox::warning(this, "Export Failed", "Could not open file for writing.");
-        return;
-    }
-    QTextStream stream(&file);
-    QStringList headers;
-    for (int column = 0; column < resultModel->columnCount(); ++column) {
-        headers.append(lith_table::escape_csv_field(resultModel->headerData(column, Qt::Horizontal).toString()));
-    }
-    stream << headers.join(",") << "\n";
-    for (int row = 0; row < resultModel->rowCount(); ++row) {
-        QStringList values;
-        for (int column = 0; column < resultModel->columnCount(); ++column) {
-            values.append(lith_table::escape_csv_field(resultModel->cellText(row, column)));
-        }
-        stream << values.join(",") << "\n";
-    }
-    status_label_->setText("Exported table as CSV");
-}
-
-void MainWindow::run_write_command_async(
-    TablePageWidget* page,
-    const QString& command,
-    const QStringList& values,
-    const QString& pendingStatus,
-    const QString& successStatus,
-    const QString& successTitle,
-    const QString& errorTitle,
-    bool silent
-)
-{
-    status_label_->setText(pendingStatus);
-    if (status_progress_) {
-        status_progress_->show();
-    }
-    const auto& target = page->target();
-    QJsonArray jsonArgs{target.connection_id, target.database, target.reference()};
-    for (const auto& value : values) {
-        jsonArgs.append(value);
-    }
-    BridgeClient::instance()->send_command(command, jsonArgs,
-        [this, page = QPointer<TablePageWidget>(page), successStatus, successTitle, errorTitle, silent](const QJsonObject& response) {
-            if (status_progress_) {
-                status_progress_->hide();
-            }
-            if (response.contains("error")) {
-                const auto err = response.value("error").toString();
-                status_label_->setText(errorTitle);
-                QMessageBox::warning(this, errorTitle,
-                    err.isEmpty() ? "The database operation failed without a detailed error." : err);
-                return;
-            }
-
-            const auto data = response.value("data");
-            const auto rowsAffected = data.isDouble() ? static_cast<int>(data.toDouble())
-                : data.isString() ? data.toString().toInt() : -1;
-
-            if (page) {
-                load_table_page(page);
-            }
-
-            if (rowsAffected < 0) {
-                status_label_->setText(QString("%1 (database reloaded)").arg(successStatus));
-                return;
-            }
-            if (rowsAffected == 0) {
-                status_label_->setText(QString("%1 (0 rows affected)").arg(successStatus));
-                if (!silent) {
-                    QMessageBox::information(this, successTitle,
-                        QString("%1, but the database reported 0 affected rows.\n"
-                                "The selected row may no longer match, or the submitted values may already be identical.")
-                            .arg(successStatus));
-                }
-                return;
-            }
-            const auto rowLabel = rowsAffected == 1 ? "row" : "rows";
-            status_label_->setText(
-                QString("%1 (%2 %3 affected)").arg(successStatus).arg(rowsAffected).arg(rowLabel));
-            if (!silent) {
-                QMessageBox::information(this, successTitle,
-                    QString("%1\n\nRows affected: %2").arg(successStatus).arg(rowsAffected));
-            }
-        }
-    );
-}
-
-void MainWindow::insert_current_row()
-{
-    if (current_connection_id_.isEmpty() || current_table_.isEmpty()) {
-        status_label_->setText("No table selected");
-        return;
-    }
-    auto* tablePage = current_table_page();
-    if (!tablePage) {
-        status_label_->setText("No table selected");
-        return;
-    }
-    tablePage->data_widget()->prepare_for_model_reset();
-    auto* structureModel = tablePage->structure_widget()->structure_model();
-    const auto result = lith_dialogs::show_row_editor_dialog(
-        this,
-        {
-            lith_dialogs::RowEditorMode::Insert,
-            current_connection_driver_,
-            current_table_,
-            structureModel,
-            nullptr,
-            -1,
-        }
-    );
-    if (!result.has_value()) {
-        return;
-    }
-    const auto valuesJson = QJsonDocument(result->values).toJson(QJsonDocument::Compact);
-    run_write_command_async(
-        tablePage, "insert-row", {QString::fromUtf8(valuesJson)},
-        QString("Inserting into %1...").arg(current_table_),
-        "Row inserted",
-        "Insert Complete",
-        "Insert Failed"
-    );
-}
-
-void MainWindow::edit_current_row()
-{
-    auto* tablePage = current_table_page();
-    auto* resultGrid = tablePage ? tablePage->data_widget()->grid() : nullptr;
-    auto* resultModel = tablePage ? tablePage->data_widget()->model() : nullptr;
-    auto* structureModel = tablePage ? tablePage->structure_widget()->structure_model() : nullptr;
-    if (!resultGrid || !resultModel) {
-        status_label_->setText("No row selected");
-        return;
-    }
-    int selectedRow = -1;
-    if (auto* sm = resultGrid->selectionModel()) {
-        if (!sm->selectedRows().isEmpty()) {
-            selectedRow = sm->selectedRows().first().row();
-        } else if (!sm->selectedIndexes().isEmpty()) {
-            selectedRow = sm->selectedIndexes().first().row();
-        }
-    }
-    if (selectedRow < 0 && resultGrid->currentIndex().isValid()) {
-        selectedRow = resultGrid->currentIndex().row();
-    }
-    if (selectedRow < 0) {
-        status_label_->setText("No row selected");
-        return;
-    }
-    tablePage->data_widget()->prepare_for_model_reset();
-    const auto result = lith_dialogs::show_row_editor_dialog(
-        this,
-        {
-            lith_dialogs::RowEditorMode::Edit,
-            current_connection_driver_,
-            current_table_,
-            structureModel,
-            resultModel,
-            selectedRow,
-        }
-    );
-    if (!result.has_value()) {
-        return;
-    }
-    const auto changesJson = QJsonDocument(result->values).toJson(QJsonDocument::Compact);
-    const auto keysJson = QJsonDocument(result->keys).toJson(QJsonDocument::Compact);
-    run_write_command_async(
-        tablePage, "update-row", {QString::fromUtf8(changesJson), QString::fromUtf8(keysJson)},
-        QString("Updating %1...").arg(current_table_),
-        "Row updated",
-        "Update Complete",
-        "Update Failed"
-    );
-}
-
-void MainWindow::duplicate_current_row()
-{
-    auto* tablePage = current_table_page();
-    auto* resultGrid = tablePage ? tablePage->data_widget()->grid() : nullptr;
-    auto* resultModel = tablePage ? tablePage->data_widget()->model() : nullptr;
-    auto* structureModel = tablePage ? tablePage->structure_widget()->structure_model() : nullptr;
-    if (!resultGrid || !resultModel) {
-        status_label_->setText("No row selected");
-        return;
-    }
-    int selectedRow = -1;
-    if (auto* sm = resultGrid->selectionModel()) {
-        if (!sm->selectedRows().isEmpty()) {
-            selectedRow = sm->selectedRows().first().row();
-        } else if (!sm->selectedIndexes().isEmpty()) {
-            selectedRow = sm->selectedIndexes().first().row();
-        }
-    }
-    if (selectedRow < 0 && resultGrid->currentIndex().isValid()) {
-        selectedRow = resultGrid->currentIndex().row();
-    }
-    if (selectedRow < 0) {
-        status_label_->setText("No row selected");
-        return;
-    }
-    tablePage->data_widget()->commit_current_editor();
-    const auto result = lith_dialogs::show_row_editor_dialog(
-        this,
-        {
-            lith_dialogs::RowEditorMode::Duplicate,
-            current_connection_driver_,
-            current_table_,
-            structureModel,
-            resultModel,
-            selectedRow,
-        }
-    );
-    if (!result.has_value()) {
-        return;
-    }
-    const auto valuesJson = QJsonDocument(result->values).toJson(QJsonDocument::Compact);
-    run_write_command_async(
-        tablePage, "insert-row", {QString::fromUtf8(valuesJson)},
-        QString("Duplicating row in %1...").arg(current_table_),
-        "Row duplicated",
-        "Duplicate Complete",
-        "Duplicate Failed"
-    );
-}
-
-void MainWindow::delete_current_row()
-{
-    auto* tablePage = current_table_page();
-    auto* resultGrid = tablePage ? tablePage->data_widget()->grid() : nullptr;
-    auto* resultModel = tablePage ? tablePage->data_widget()->model() : nullptr;
-    auto* structureModel = tablePage ? tablePage->structure_widget()->structure_model() : nullptr;
-    if (!resultGrid || !resultModel) {
-        status_label_->setText("No table selected");
-        return;
-    }
-
-    // Resolve row under SelectRows or SelectItems (inline-edit) selection modes.
-    int selectedRow = -1;
-    if (auto* sm = resultGrid->selectionModel()) {
-        const auto rows = sm->selectedRows();
-        if (!rows.isEmpty()) {
-            selectedRow = rows.first().row();
-        } else if (!sm->selectedIndexes().isEmpty()) {
-            selectedRow = sm->selectedIndexes().first().row();
-        }
-    }
-    if (selectedRow < 0 && resultGrid->currentIndex().isValid()) {
-        selectedRow = resultGrid->currentIndex().row();
-    }
-    if (selectedRow < 0 || selectedRow >= resultModel->rowCount()) {
-        status_label_->setText("No row selected");
-        return;
-    }
-
-    // Build keys before closing editors / leaving edit mode (model still intact).
-    QJsonArray keys = lith_table::build_row_keys_from_models(structureModel, resultModel, selectedRow);
-    if (keys.isEmpty()) {
-        QMessageBox::warning(this, "Delete Failed", "Could not identify the selected row.");
-        return;
-    }
-
-    // Close cell editor + exit inline edit before modal dialog / async reload.
-    tablePage->data_widget()->prepare_for_model_reset();
-
-    if (QMessageBox::question(this, "Delete Row", "Delete selected row?") != QMessageBox::Yes) {
-        return;
-    }
-    const auto keysJson = QJsonDocument(keys).toJson(QJsonDocument::Compact);
-    run_write_command_async(
-        tablePage, "delete-row", {QString::fromUtf8(keysJson)},
-        QString("Deleting row from %1...").arg(current_table_),
-        "Row deleted",
-        "Delete Complete",
-        "Delete Failed"
-    );
-}
-
-void MainWindow::begin_inline_edit(TablePageWidget* tablePage, int row)
-{
-    if (!tablePage) {
-        return;
-    }
-    auto* structureModel = tablePage->structure_widget()->structure_model();
-    if (!structureModel || structureModel->rowCount() == 0) {
-        status_label_->setText("Table structure not loaded yet");
-        return;
-    }
-    tablePage->data_widget()->enter_edit_mode(row);
-}
-
-void MainWindow::commit_inline_edit(TablePageWidget* tablePage, int row)
-{
-    if (!tablePage) {
-        return;
-    }
-    auto* resultModel = tablePage->data_widget()->model();
-    auto* structureModel = tablePage->structure_widget()->structure_model();
-    if (!resultModel || !structureModel || row < 0 || row >= resultModel->rowCount()) {
-        return;
-    }
-
-    // Build the changes payload from dirty cells, validating each one.
-    QJsonArray changes;
-    for (int column = 0; column < structureModel->rowCount(); ++column) {
-        if (!lith_table::column_is_inline_editable(structureModel, column, tablePage->driver())) {
-            continue;
-        }
-        if (!resultModel->cellIsDirty(row, column)) {
-            continue;
-        }
-        const auto columnName = lith_table::structure_column_name(structureModel, column);
-        const auto dataType = lith_table::structure_column_data_type(structureModel, column);
-        const bool nullable = lith_table::structure_column_is_nullable(structureModel, column);
-        const auto text = resultModel->cellText(row, column);
-        const bool isNull = (text.trimmed().isEmpty() && nullable)
-            || text.trimmed().compare("NULL", Qt::CaseInsensitive) == 0;
-        const auto value = isNull ? QString() : text;
-        const auto error = lith_table::validation_error_for_value(value, dataType, tablePage->driver(), nullable, isNull);
-        if (!error.isEmpty()) {
-            QMessageBox::warning(this, "Invalid Value", QString("%1: %2").arg(columnName, error));
-            return;
-        }
-        changes.append(lith_table::build_cell_json(columnName, dataType, value, isNull));
-    }
-
-    if (changes.isEmpty()) {
-        tablePage->data_widget()->exit_edit_mode(true);
-        status_label_->setText("No changes to save");
-        return;
-    }
-
-    // Build keys from the pre-edit snapshot so the WHERE clause matches the
-    // original row, not the edited values.
-    QJsonArray keys;
-    {
-        QJsonArray primaryKeys;
-        QJsonArray fallbackKeys;
-        for (int column = 0; column < structureModel->rowCount(); ++column) {
-            const auto columnName = lith_table::structure_column_name(structureModel, column);
-            const auto dataType = lith_table::structure_column_data_type(structureModel, column);
-            const auto original = resultModel->cellOriginalText(row, column);
-            const bool originalNull = resultModel->cellOriginalIsNull(row, column);
-            auto cell = lith_table::build_cell_json(columnName, dataType, original, originalNull);
-            fallbackKeys.append(cell);
-            if (lith_table::structure_column_is_primary_key(structureModel, column)) {
-                primaryKeys.append(cell);
-            }
-        }
-        keys = primaryKeys.isEmpty() ? fallbackKeys : primaryKeys;
-    }
-
-    tablePage->data_widget()->exit_edit_mode(true);
-    const auto changesJson = QJsonDocument(changes).toJson(QJsonDocument::Compact);
-    const auto keysJson = QJsonDocument(keys).toJson(QJsonDocument::Compact);
-    run_write_command_async(
-        tablePage, "update-row", {QString::fromUtf8(changesJson), QString::fromUtf8(keysJson)},
-        QString("Updating %1...").arg(tablePage->table()),
-        "Row updated",
-        "Update Complete",
-        "Update Failed",
-        true
-    );
 }

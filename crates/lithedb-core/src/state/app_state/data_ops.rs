@@ -27,69 +27,11 @@ impl AppState {
             .map_err(|e| format!("join error: {e}"))?
     }
 
-    pub async fn load_table_data(
-        &self,
-        _database: &str,
-        table: &TableRef,
-        page: u64,
-        page_size: u64,
-        order_by: Option<(String, bool)>,
-    ) -> Result<crate::db::driver::QueryResult, String> {
-        let (driver, _) = self
-            .active_driver()
-            .ok_or_else(|| "not connected".to_string())?;
-        let table = table.clone();
-        spawn_tokio(async move {
-            let order_ref = order_by.as_ref().map(|(c, a)| (c.as_str(), *a));
-            driver
-                .fetch_table_data(&table, page * page_size, page_size, order_ref)
-                .await
-        })
-        .await
-        .map_err(|e| format!("join error: {e}"))?
-    }
-
-    pub async fn insert_row(
-        &self,
-        table: &TableRef,
-        values: Vec<crate::db::driver::CellValue>,
-    ) -> Result<u64, String> {
-        let (driver, _) = self
-            .active_driver()
-            .ok_or_else(|| "not connected".to_string())?;
-        let table = table.clone();
-        spawn_tokio(async move { driver.insert_row(&table, &values).await })
-            .await
-            .map_err(|e| format!("join error: {e}"))?
-    }
-
-    pub async fn update_row(
-        &self,
-        table: &TableRef,
-        changes: Vec<crate::db::driver::CellValue>,
-        keys: Vec<crate::db::driver::CellValue>,
-    ) -> Result<u64, String> {
-        let (driver, _) = self
-            .active_driver()
-            .ok_or_else(|| "not connected".to_string())?;
-        let table = table.clone();
-        spawn_tokio(async move { driver.update_row(&table, &changes, &keys).await })
-            .await
-            .map_err(|e| format!("join error: {e}"))?
-    }
-
-    pub async fn delete_row(
-        &self,
-        table: &TableRef,
-        keys: Vec<crate::db::driver::CellValue>,
-    ) -> Result<u64, String> {
-        let (driver, _) = self
-            .active_driver()
-            .ok_or_else(|| "not connected".to_string())?;
-        let table = table.clone();
-        spawn_tokio(async move { driver.delete_row(&table, &keys).await })
-            .await
-            .map_err(|e| format!("join error: {e}"))?
+    /// The connected driver, for commands that need more than one call.
+    pub fn driver(&self) -> Result<Arc<dyn DatabaseDriver>, String> {
+        self.active_driver()
+            .map(|(driver, _)| driver)
+            .ok_or_else(|| "not connected".to_string())
     }
 
     pub async fn list_columns(

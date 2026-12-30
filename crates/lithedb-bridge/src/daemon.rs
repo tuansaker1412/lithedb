@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -10,9 +11,15 @@ use lithedb_core::config::history::{HistoryEntry, QueryHistory};
 use lithedb_core::config::workspace;
 use lithedb_core::db::catalog::{DbObject, ObjectGroup, TableRef};
 use lithedb_core::db::ddl::SchemaChange;
-use lithedb_core::db::driver::CellValue;
-use lithedb_core::db::session::{controls_transaction, QueryError, TransactionState};
+use lithedb_core::db::driver::DatabaseDriver;
+use lithedb_core::db::rows::{save_rows, RowChange, SaveError, Select, TableQuery};
+use lithedb_core::db::session::{
+    controls_transaction, run_cancellable, run_changes, QueryError, TransactionState,
+};
 use lithedb_core::db::sql_text::{self, SqlStatement};
+use lithedb_core::db::transfer::{
+    export_table, import_csv, preview_csv, ExportOptions, ImportOptions, Progress,
+};
 use lithedb_core::state::app_state::AppState;
 use lithedb_core::state::runtime::runtime;
 use serde::de::DeserializeOwned;
@@ -49,6 +56,9 @@ struct DaemonResponse {
     /// State of the tab's transaction after an `execute-query`.
     #[serde(skip_serializing_if = "Option::is_none")]
     transaction: Option<TransactionState>,
+    /// Position of the change that made `save-rows` fail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    failed_change: Option<usize>,
 }
 
 impl DaemonResponse {
@@ -57,6 +67,7 @@ impl DaemonResponse {
             Ok(data) => Self::success(id, data),
             Err(error) => Self {
                 cancelled: error.cancelled,
+                failed_change: error.failed_change,
                 ..Self::error(id, error.message)
             },
         }
@@ -69,6 +80,7 @@ impl DaemonResponse {
             error: None,
             cancelled: false,
             transaction: None,
+            failed_change: None,
         }
     }
     fn error(id: String, error: String) -> Self {
@@ -79,6 +91,7 @@ impl DaemonResponse {
             error: Some(error),
             cancelled: false,
             transaction: None,
+            failed_change: None,
         }
     }
 }
@@ -120,6 +133,7 @@ struct Daemon {
 struct CommandError {
     message: String,
     cancelled: bool,
+    failed_change: Option<usize>,
 }
 
 impl From<String> for CommandError {
@@ -127,6 +141,7 @@ impl From<String> for CommandError {
         Self {
             message,
             cancelled: false,
+            failed_change: None,
         }
     }
 }
@@ -136,16 +151,30 @@ impl From<QueryError> for CommandError {
         Self {
             cancelled: matches!(error, QueryError::Cancelled(_)),
             message: error.into_message(),
+            failed_change: None,
+        }
+    }
+}
+
+impl From<SaveError> for CommandError {
+    fn from(failure: SaveError) -> Self {
+        Self {
+            failed_change: failure.change,
+            ..Self::from(failure.error)
         }
     }
 }
 
 fn write_response(stdout: &Mutex<io::Stdout>, response: &DaemonResponse) {
     if let Ok(json) = serde_json::to_string(response) {
-        if let Ok(mut out) = stdout.lock() {
-            let _ = writeln!(out, "{json}");
-            let _ = out.flush();
-        }
+        write_line(stdout, &json);
+    }
+}
+
+fn write_line(stdout: &Mutex<io::Stdout>, line: &str) {
+    if let Ok(mut out) = stdout.lock() {
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
     }
 }
 
@@ -158,6 +187,13 @@ fn arg_str(args: &[Value], index: usize) -> Result<&str, String> {
 fn arg_as<T: DeserializeOwned>(args: &[Value], index: usize) -> Result<T, String> {
     let value = args.get(index).cloned().unwrap_or(Value::Null);
     serde_json::from_value(value).map_err(|e| format!("invalid arg at position {index}: {e}"))
+}
+
+fn arg_query(args: &[Value], index: usize) -> Result<TableQuery, String> {
+    match args.get(index) {
+        None | Some(Value::Null) => Ok(TableQuery::default()),
+        Some(_) => arg_as(args, index),
+    }
 }
 
 fn arg_u64(args: &[Value], index: usize, default: u64) -> Result<u64, String> {
@@ -184,61 +220,6 @@ fn query_result_payload(result: lithedb_core::db::driver::QueryResult) -> Value 
         truncated: result.truncated,
     };
     serde_json::to_value(&payload).unwrap_or(Value::Null)
-}
-
-fn parse_cell_values(json: &str) -> Result<Vec<CellValue>, String> {
-    let raw: Value = serde_json::from_str(json).map_err(|err| err.to_string())?;
-    let array = raw
-        .as_array()
-        .ok_or_else(|| "cell payload must be an array".to_string())?;
-    let mut cells = Vec::with_capacity(array.len());
-    for value in array {
-        let object = value
-            .as_object()
-            .ok_or_else(|| "cell payload entries must be objects".to_string())?;
-        let column = object
-            .get("column")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| "cell payload missing column".to_string())?;
-        let data_type = object
-            .get("data_type")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| "cell payload missing data_type".to_string())?;
-        let val = object.get("value").and_then(|v| {
-            if v.is_null() {
-                None
-            } else {
-                v.as_str().map(ToOwned::to_owned)
-            }
-        });
-        cells.push(CellValue {
-            column: column.to_string(),
-            data_type: data_type.to_string(),
-            value: val,
-        });
-    }
-    Ok(cells)
-}
-
-fn parse_sort_order(args: &[Value]) -> Option<(String, bool)> {
-    // Daemon args are 0-based JSON array: [cid, db, table, page, page_size, sort_col, sort_asc]
-    let col = args
-        .get(5)
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    if col.trim().is_empty() {
-        return None;
-    }
-    let asc = match args.get(6) {
-        Some(v) if v.is_boolean() => v.as_bool().unwrap_or(true),
-        Some(v) if v.is_string() => {
-            let s = v.as_str().unwrap_or("true");
-            !(s.eq_ignore_ascii_case("false") || s == "0")
-        }
-        _ => true,
-    };
-    Some((col, asc))
 }
 
 fn handle_list_connections() -> Result<Value, String> {
@@ -378,20 +359,23 @@ fn handle_build_ddl(pool: &ConnectionPool, args: &[Value]) -> Result<Value, Stri
     to_value(&runtime().block_on(state.plan_change(change))?)
 }
 
+/// Args: [connection_id, database, table, page, page_size, query]
 fn handle_fetch_table(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
-    let cid = arg_str(args, 0)?;
-    let database = arg_str(args, 1)?;
     let table: TableRef = arg_as(args, 2)?;
     let page = arg_u64(args, 3, 0)?;
     let page_size = arg_u64(args, 4, 100)?;
-    let order_by = parse_sort_order(args);
-    let state = pool.acquire(cid, database, None)?;
-    let result = runtime().block_on(async {
-        state
-            .load_table_data(database, &table, page, page_size, order_by)
-            .await
-    })?;
+    let query = arg_query(args, 5)?;
+    let state = pool.acquire(arg_str(args, 0)?, arg_str(args, 1)?, None)?;
+    let driver = state.driver()?;
+    let offset = page.saturating_mul(page_size);
+    let result = runtime().block_on(driver.fetch_table_data(&table, &query, offset, page_size))?;
     Ok(query_result_payload(result))
+}
+
+/// Args: [path, delimiter]. Without a delimiter it is detected.
+fn handle_preview_csv(args: &[Value]) -> Result<Value, String> {
+    let delimiter = args.get(1).and_then(Value::as_str);
+    to_value(&preview_csv(Path::new(arg_str(args, 0)?), delimiter)?)
 }
 
 fn handle_table_structure(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
@@ -403,41 +387,6 @@ fn handle_table_structure(pool: &ConnectionPool, args: &[Value]) -> Result<Value
     let fks = runtime().block_on(async { state.list_foreign_keys(database, &table).await })?;
     let idxs = runtime().block_on(async { state.list_indexes(database, &table).await })?;
     to_value(&StructurePayload::new(columns, fks, idxs))
-}
-
-fn handle_insert_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
-    let cid = arg_str(args, 0)?;
-    let database = arg_str(args, 1)?;
-    let table: TableRef = arg_as(args, 2)?;
-    let values_json = arg_str(args, 3)?;
-    let values = parse_cell_values(values_json)?;
-    let state = pool.acquire(cid, database, None)?;
-    let affected = runtime().block_on(async { state.insert_row(&table, values).await })?;
-    Ok(Value::Number(affected.into()))
-}
-
-fn handle_update_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
-    let cid = arg_str(args, 0)?;
-    let database = arg_str(args, 1)?;
-    let table: TableRef = arg_as(args, 2)?;
-    let changes_json = arg_str(args, 3)?;
-    let keys_json = arg_str(args, 4)?;
-    let changes = parse_cell_values(changes_json)?;
-    let keys = parse_cell_values(keys_json)?;
-    let state = pool.acquire(cid, database, None)?;
-    let affected = runtime().block_on(async { state.update_row(&table, changes, keys).await })?;
-    Ok(Value::Number(affected.into()))
-}
-
-fn handle_delete_row(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
-    let cid = arg_str(args, 0)?;
-    let database = arg_str(args, 1)?;
-    let table: TableRef = arg_as(args, 2)?;
-    let keys_json = arg_str(args, 3)?;
-    let keys = parse_cell_values(keys_json)?;
-    let state = pool.acquire(cid, database, None)?;
-    let affected = runtime().block_on(async { state.delete_row(&table, keys).await })?;
-    Ok(Value::Number(affected.into()))
 }
 
 fn handle_create_database(pool: &ConnectionPool, args: &[Value]) -> Result<Value, String> {
@@ -550,9 +499,7 @@ fn run_command(daemon: &Daemon, req: &DaemonRequest) -> Result<Value, String> {
         "build-ddl" => handle_build_ddl(pool, a),
         "fetch-table" => handle_fetch_table(pool, a),
         "table-structure" => handle_table_structure(pool, a),
-        "insert-row" => handle_insert_row(pool, a),
-        "update-row" => handle_update_row(pool, a),
-        "delete-row" => handle_delete_row(pool, a),
+        "preview-csv" => handle_preview_csv(a),
         "create-database" => handle_create_database(pool, a),
         "drop-database" => handle_drop_database(daemon, a),
         other => Err(format!("unknown command: {other}")),
@@ -574,6 +521,18 @@ fn runs_on_reader_thread(command: &str) -> bool {
 enum Work {
     Statement { autocommit: bool },
     Changes(Vec<String>),
+    CountRows(TableRef, TableQuery),
+    SaveRows(TableRef, Vec<RowChange>),
+    Export(TableRef, TableQuery, ExportOptions),
+    Import(TableRef, ImportOptions),
+}
+
+/// Commands that run on a session, so `cancel-query` can stop them.
+fn runs_on_session(command: &str) -> bool {
+    matches!(
+        command,
+        "execute-query" | "run-ddl" | "count-rows" | "save-rows" | "export-table" | "import-csv"
+    )
 }
 
 struct QueryRequest {
@@ -585,20 +544,32 @@ struct QueryRequest {
     work: Work,
 }
 
-/// Args of `execute-query`: [connection_id, database, sql, session_id, autocommit]
-/// Args of `run-ddl`: [connection_id, database, statements, session_id]
+/// Every command starts with [connection_id, database] and has the session id at position 3:
+/// - `execute-query`: [.., sql, session_id, autocommit]
+/// - `run-ddl`: [.., statements, session_id]
+/// - `count-rows`: [.., table, session_id, query]
+/// - `save-rows`: [.., table, session_id, changes]
+/// - `export-table`: [.., table, session_id, query, options]
+/// - `import-csv`: [.., table, session_id, options]
 fn begin_query(daemon: &Daemon, command: &str, args: &[Value]) -> Result<QueryRequest, String> {
     let connection_id = arg_str(args, 0)?;
     let database = arg_str(args, 1)?;
-    let (sql, work) = if command == "run-ddl" {
-        let statements: Vec<String> = arg_as(args, 2)?;
-        (statements.join(";\n"), Work::Changes(statements))
-    } else {
-        let autocommit = args.get(4).and_then(Value::as_bool).unwrap_or(true);
-        (
-            arg_str(args, 2)?.to_string(),
-            Work::Statement { autocommit },
-        )
+    let mut sql = String::new();
+    let work = match command {
+        "run-ddl" => {
+            let statements: Vec<String> = arg_as(args, 2)?;
+            sql = statements.join(";\n");
+            Work::Changes(statements)
+        }
+        "count-rows" => Work::CountRows(arg_as(args, 2)?, arg_query(args, 4)?),
+        "save-rows" => Work::SaveRows(arg_as(args, 2)?, arg_as(args, 4)?),
+        "export-table" => Work::Export(arg_as(args, 2)?, arg_query(args, 4)?, arg_as(args, 5)?),
+        "import-csv" => Work::Import(arg_as(args, 2)?, arg_as(args, 4)?),
+        _ => {
+            sql = arg_str(args, 2)?.to_string();
+            let autocommit = args.get(4).and_then(Value::as_bool).unwrap_or(true);
+            Work::Statement { autocommit }
+        }
     };
     let session_id = arg_str(args, 3)?;
     let query = daemon.sessions.begin(session_id, connection_id, database)?;
@@ -612,59 +583,118 @@ fn begin_query(daemon: &Daemon, command: &str, args: &[Value]) -> Result<QueryRe
     })
 }
 
-/// PostgreSQL and SQLite can undo schema changes. MySQL commits each one by itself.
-fn has_transactional_ddl(connection_id: &str) -> Result<bool, String> {
-    let store = ConnectionStore::new().map_err(|e| e.to_string())?;
-    let connections = store.load().map_err(|e| e.to_string())?;
-    connections
-        .iter()
-        .find(|c| c.id == connection_id)
-        .map(|c| c.driver != DriverType::MySQL)
-        .ok_or_else(|| format!("connection not found: {connection_id}"))
+fn table_job(
+    daemon: &Daemon,
+    query: PendingQuery,
+    driver: &dyn DatabaseDriver,
+    work: Work,
+    progress: Progress<'_>,
+) -> Result<Value, CommandError> {
+    let dialect = driver.driver_type();
+    let changes_schema = matches!(work, Work::Changes(_));
+    let rows = query.run_job(&daemon.pool, |session, signal| {
+        runtime().block_on(async {
+            match work {
+                Work::Statement { .. } => Err("not a table command".to_string().into()),
+                // PostgreSQL and SQLite can undo schema changes. MySQL commits each one.
+                Work::Changes(statements) => {
+                    let transactional = dialect != DriverType::MySQL;
+                    run_changes(session, &statements, transactional, signal).await?;
+                    Ok(0)
+                }
+                Work::CountRows(table, query) => {
+                    let sql = driver.table_sql(&table, &query, Select::Count).await?;
+                    let result = run_cancellable(session, &sql, 1, signal).await?;
+                    let count = result.rows.first().and_then(|row| row.first()?.as_ref());
+                    count
+                        .and_then(|count| count.parse().ok())
+                        .ok_or_else(|| "The server returned no count".to_string().into())
+                }
+                Work::SaveRows(table, changes) => {
+                    Ok(save_rows(session, &dialect, &table, &changes, signal).await?)
+                }
+                Work::Export(table, query, options) => Ok(export_table(
+                    driver, session, &table, &query, &options, progress, signal,
+                )
+                .await?),
+                Work::Import(table, options) => {
+                    Ok(import_csv(session, &dialect, &table, &options, progress, signal).await?)
+                }
+            }
+        })
+    });
+    rows.map(|rows: u64| {
+        if changes_schema {
+            Value::Bool(true)
+        } else {
+            Value::from(rows)
+        }
+    })
+}
+
+fn run_table_job(
+    daemon: &Daemon,
+    stdout: &Mutex<io::Stdout>,
+    id: &str,
+    request: QueryRequest,
+) -> Result<Value, CommandError> {
+    let progress = |rows: u64| {
+        let line = serde_json::json!({ "id": id, "progress": rows });
+        write_line(stdout, &line.to_string());
+    };
+    let result = daemon
+        .pool
+        .acquire(&request.connection_id, &request.database, None)
+        .and_then(|state| state.driver())
+        .map_err(CommandError::from)
+        .and_then(|driver| {
+            table_job(
+                daemon,
+                request.query,
+                driver.as_ref(),
+                request.work,
+                &progress,
+            )
+        });
+    daemon.sessions.close(&request.session_id);
+    result
 }
 
 fn run_query(daemon: &Daemon, stdout: &Mutex<io::Stdout>, id: String, request: QueryRequest) {
     let started = SystemTime::now();
     let clock = Instant::now();
-    let (result, transaction, rows) = match request.work {
-        Work::Statement { autocommit } => {
-            let (result, transaction) = request.query.run(&daemon.pool, &request.sql, autocommit);
-            let rows = result.as_ref().map_or(0, |r| r.rows_affected);
-            (result.map(query_result_payload), Some(transaction), rows)
-        }
-        Work::Changes(statements) => {
-            let result = has_transactional_ddl(&request.connection_id)
-                .map_err(QueryError::Failed)
-                .and_then(|transactional| {
-                    let query = request.query;
-                    query.run_changes(&daemon.pool, &statements, transactional)
-                });
-            daemon.sessions.close(&request.session_id);
-            (result.map(|()| Value::Bool(true)), None, 0)
-        }
-    };
-    let entry = HistoryEntry {
+    let mut entry = HistoryEntry {
         time: started
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as i64),
-        connection_id: request.connection_id,
-        database: request.database,
-        sql: request.sql,
-        duration_ms: clock.elapsed().as_millis() as u64,
-        status: match &result {
-            Ok(_) => "ok",
-            Err(QueryError::Cancelled(_)) => "stopped",
-            Err(_) => "failed",
-        }
-        .to_string(),
-        rows,
+        connection_id: request.connection_id.clone(),
+        database: request.database.clone(),
+        sql: request.sql.clone(),
+        duration_ms: 0,
+        status: String::new(),
+        rows: 0,
     };
+    let (result, transaction) = if let Work::Statement { autocommit } = request.work {
+        let (result, transaction) = request.query.run(&daemon.pool, &request.sql, autocommit);
+        entry.rows = result.as_ref().map_or(0, |r| r.rows_affected);
+        let result = result.map(query_result_payload).map_err(CommandError::from);
+        (result, Some(transaction))
+    } else {
+        (run_table_job(daemon, stdout, &id, request), None)
+    };
+    entry.duration_ms = clock.elapsed().as_millis() as u64;
+    entry.status = match &result {
+        Ok(_) => "ok",
+        Err(error) if error.cancelled => "stopped",
+        Err(_) => "failed",
+    }
+    .to_string();
     let response = DaemonResponse {
         transaction,
-        ..DaemonResponse::from_result(id, result.map_err(CommandError::from))
+        ..DaemonResponse::from_result(id, result)
     };
     write_response(stdout, &response);
-    if controls_transaction(&entry.sql) {
+    if entry.sql.is_empty() || controls_transaction(&entry.sql) {
         return;
     }
     if let Err(error) = QueryHistory::new().and_then(|history| history.append(&entry)) {
@@ -709,7 +739,7 @@ pub fn run_daemon() -> Result<(), String> {
             continue;
         }
 
-        let query = if matches!(request.command.as_str(), "execute-query" | "run-ddl") {
+        let query = if runs_on_session(&request.command) {
             match begin_query(&daemon, &request.command, &request.args) {
                 Ok(query) => Some(query),
                 Err(error) => {

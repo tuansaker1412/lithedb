@@ -6,6 +6,7 @@
 #include "models/table_target.h"
 
 #include <QHash>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QMap>
 #include <QSet>
@@ -19,7 +20,6 @@ class QApplication;
 class QCloseEvent;
 class QEvent;
 class QJsonArray;
-class QJsonObject;
 class QLabel;
 class QModelIndex;
 class QObject;
@@ -39,6 +39,7 @@ class QueryEditorTabWidget;
 class QueryResultWidget;
 class SchemaChangeDialog;
 class TablePageWidget;
+class TransferDialog;
 struct StatementRun;
 
 class MainWindow : public QMainWindow
@@ -132,12 +133,24 @@ private:
     void copy_query_result_row_json(QueryResultWidget* widget);
     void copy_query_result_row_csv(QueryResultWidget* widget);
     void export_query_result_csv(QueryResultWidget* widget);
-    void load_table_content(const lith_models::TableTarget& target);
+    /// Opens a table. With a query, such as the filter of a foreign key, it replaces the current one.
+    void load_table_content(const lith_models::TableTarget& target, const QJsonObject& query = {});
+    QList<TablePageWidget*> table_pages(const QString& connectionId) const;
+    TablePageWidget* open_table_page(const lith_models::TableTarget& target) const;
+    bool confirm_discard_rows(TablePageWidget* page);
+    void close_data_tab(int index);
+    void connect_data_actions(TablePageWidget* page);
+    void save_rows(TablePageWidget* page);
+    void edit_row_in_form(TablePageWidget* page);
+    void count_rows(TablePageWidget* page);
+    void run_transfer(
+        TransferDialog* dialog, const QString& command, const QJsonArray& options, std::function<void(qint64)> done);
+    void open_export_dialog(const lith_models::TableTarget& target);
+    void open_import_dialog(const lith_models::TableTarget& target);
     void reload_current_table();
     void load_current_table_page();
     void load_table_page(TablePageWidget* page);
     void connect_structure_actions(TablePageWidget* page);
-    void apply_current_sort();
     void sync_current_table_page();
     TablePageWidget* ensure_table_tab(const lith_models::TableTarget& target);
     TablePageWidget* current_table_page() const;
@@ -150,29 +163,12 @@ private:
     void update_resize_affordance(QWidget* watched, const QPoint& localPos);
     void clear_resize_affordance(QWidget* watched = nullptr);
     bool start_window_resize(Qt::Edges edges);
-    void run_write_command_async(
-        TablePageWidget* page,
-        const QString& command,
-        const QStringList& values,
-        const QString& pendingStatus,
-        const QString& successStatus,
-        const QString& successTitle,
-        const QString& errorTitle,
-        bool silent = false
-    );
     void close_tabs_for_connection(const QString& connectionId);
     class QStandardItem* selected_connection_item() const;
     void copy_selected_cell();
     void copy_selected_row_json();
     void copy_selected_row_csv();
-    void export_current_table_csv();
     void open_cell_value_dialog(QTableView* grid, QAbstractItemModel* model, const QModelIndex& index, bool allow_row_edit);
-    void insert_current_row();
-    void duplicate_current_row();
-    void edit_current_row();
-    void delete_current_row();
-    void begin_inline_edit(TablePageWidget* tablePage, int row);
-    void commit_inline_edit(TablePageWidget* tablePage, int row);
     QString bridge_binary_path() const;
     bool is_connected(const QString& connectionId) const;
 
@@ -215,7 +211,7 @@ private:
     QHash<QString, lith_models::SqlCompletionSchemaPtr> completion_schemas_;
     QSet<QString> branches_to_reopen_;
     int branch_request_ = 0;
-    int next_change_number_ = 0;
+    int next_job_number_ = 0;
     QTimer* workspace_timer_ = nullptr;
     bool workspace_loaded_ = false;
     QMap<QString, LoadingConnection> loading_connections_;

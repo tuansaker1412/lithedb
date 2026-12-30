@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use lithedb_core::config::settings;
 use lithedb_core::db::driver::QueryResult;
 use lithedb_core::db::session::{
-    cancel_requested, run_cancellable, run_changes, QueryError, QuerySession, TransactionState,
+    cancel_requested, run_cancellable, QueryError, QuerySession, TransactionState,
 };
 use lithedb_core::state::runtime::runtime;
 use tokio::sync::watch;
@@ -186,23 +186,15 @@ impl PendingQuery {
         (result, transaction)
     }
 
-    /// Runs schema changes on a connection of their own, which is closed afterwards.
-    pub fn run_changes(
+    /// Runs a job on a connection of its own, which is closed afterwards.
+    pub fn run_job<T, E: From<QueryError>>(
         self,
         pool: &ConnectionPool,
-        statements: &[String],
-        transactional: bool,
-    ) -> Result<(), QueryError> {
+        job: impl FnOnce(&mut dyn QuerySession, watch::Receiver<bool>) -> Result<T, E>,
+    ) -> Result<T, E> {
         let mut session = self.ready_connection(pool, None)?;
-        let result = runtime().block_on(run_changes(
-            session.as_mut(),
-            statements,
-            transactional,
-            self.signal.clone(),
-        ));
-        if !matches!(result, Err(QueryError::ConnectionLost(_))) {
-            close_in_background(Some((session, Instant::now())));
-        }
+        let result = job(session.as_mut(), self.signal.clone());
+        close_in_background(Some((session, Instant::now())));
         result
     }
 

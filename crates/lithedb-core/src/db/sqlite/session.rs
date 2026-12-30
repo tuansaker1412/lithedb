@@ -6,8 +6,8 @@ use sqlx::sqlite::SqliteConnection;
 use sqlx::{ConnectOptions, Connection, Executor, Statement};
 
 use crate::db::session::{
-    check_autocommit_change, collect_rows, controls_transaction, is_plain_read, QueryCanceller,
-    QueryError, QuerySession, TransactionState,
+    check_autocommit_change, collect_rows, controls_transaction, is_plain_read, stream_rows,
+    QueryCanceller, QueryError, QuerySession, RowSink, TransactionState,
 };
 
 /// SQLite checks for cancellation once per this many virtual machine instructions.
@@ -90,6 +90,13 @@ impl QuerySession for SqliteSession {
         }
         self.transaction = self.read_transaction().await?;
         result
+    }
+
+    async fn stream(&mut self, sql: &str, sink: &mut dyn RowSink) -> Result<(), QueryError> {
+        self.canceller.interrupted.store(false, Ordering::SeqCst);
+        let stream = (&mut self.conn).fetch_many(sqlx::query(sql));
+        stream_rows!(stream, SqliteDriver::row_to_strings, sink);
+        Ok(())
     }
 
     async fn set_autocommit(&mut self, enabled: bool) -> Result<(), QueryError> {

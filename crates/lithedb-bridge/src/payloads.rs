@@ -59,6 +59,7 @@ impl StructurePayload {
                     nullable: c.nullable,
                     is_primary_key: c.is_primary_key,
                     auto_increment: c.auto_increment,
+                    generated: c.generated,
                     default_value: c.default_value,
                 })
                 .collect(),
@@ -93,6 +94,7 @@ pub struct ColumnInfoPayload {
     pub nullable: bool,
     pub is_primary_key: bool,
     pub auto_increment: bool,
+    pub generated: bool,
     pub default_value: Option<String>,
 }
 

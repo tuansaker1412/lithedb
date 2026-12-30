@@ -4,6 +4,8 @@
 #include "../components/query/query_result_widget.h"
 #include "../components/query/script_log_widget.h"
 #include "../components/query/sql_editor.h"
+#include "../components/table/table_data_widget.h"
+#include "../components/table/table_page_widget.h"
 #include "mainwindow_shared.h"
 #include "../models/query_tab_state.h"
 #include "../table_model_utils.h"
@@ -507,12 +509,24 @@ bool MainWindow::confirm_discard_transactions(const QString& connectionId, const
             titles.append(tab->property("baseTitle").toString());
         }
     }
-    if (titles.isEmpty()) {
+    QStringList tables;
+    for (auto* page : table_pages(connectionId)) {
+        if (page->data_widget()->has_changes()) {
+            tables.append(page->target().display_name());
+        }
+    }
+    if (titles.isEmpty() && tables.isEmpty()) {
         return true;
     }
+    QStringList losses;
+    if (!titles.isEmpty()) {
+        losses.append(tr("%1 will roll back the uncommitted changes in: %2.").arg(action, titles.join(", ")));
+    }
+    if (!tables.isEmpty()) {
+        losses.append(tr("%1 will discard the unsaved rows in: %2.").arg(action, tables.join(", ")));
+    }
     return QMessageBox::warning(
-               this, tr("Uncommitted Changes"),
-               tr("%1 will roll back the uncommitted changes in: %2.\n\nContinue?").arg(action, titles.join(", ")),
+               this, tr("Uncommitted Changes"), losses.join("\n\n") + "\n\n" + tr("Continue?"),
                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel)
         == QMessageBox::Yes;
 }
@@ -548,7 +562,7 @@ void MainWindow::copy_query_result_row_json(QueryResultWidget* widget)
     for (int column = 0; column < widget->model()->columnCount(); ++column) {
         object.insert(
             widget->model()->headerData(column, Qt::Horizontal).toString(),
-            widget->model()->cellText(row, column));
+            widget->model()->cellIsNull(row, column) ? QJsonValue() : QJsonValue(widget->model()->cellText(row, column)));
     }
     QGuiApplication::clipboard()->setText(QJsonDocument(object).toJson(QJsonDocument::Compact));
     status_label_->setText("Row copied as JSON");
@@ -563,7 +577,9 @@ void MainWindow::copy_query_result_row_csv(QueryResultWidget* widget)
     const auto row = widget->grid()->selectionModel()->selectedRows().first().row();
     QStringList values;
     for (int column = 0; column < widget->model()->columnCount(); ++column) {
-        values.append(lith_table::escape_csv_field(widget->model()->cellText(row, column)));
+        values.append(widget->model()->cellIsNull(row, column)
+                ? QString()
+                : lith_table::escape_csv_field(widget->model()->cellText(row, column)));
     }
     QGuiApplication::clipboard()->setText(values.join(","));
     status_label_->setText("Row copied as CSV");
@@ -592,7 +608,9 @@ void MainWindow::export_query_result_csv(QueryResultWidget* widget)
     for (int row = 0; row < widget->model()->rowCount(); ++row) {
         QStringList values;
         for (int column = 0; column < widget->model()->columnCount(); ++column) {
-            values.append(lith_table::escape_csv_field(widget->model()->cellText(row, column)));
+            values.append(widget->model()->cellIsNull(row, column)
+                ? QString()
+                : lith_table::escape_csv_field(widget->model()->cellText(row, column)));
         }
         stream << values.join(",") << "\n";
     }

@@ -17,7 +17,10 @@ public:
 
     using ResponseCallback = std::function<void(const QJsonObject& response)>;
 
-    void send_command(const QString& command, const QJsonArray& args, ResponseCallback callback);
+    using ProgressCallback = std::function<void(qint64 rows)>;
+
+    void send_command(
+        const QString& command, const QJsonArray& args, ResponseCallback callback, ProgressCallback progress = {});
     bool is_running() const;
     void start();
     void stop();
@@ -38,6 +41,7 @@ private:
     QProcess* process_ = nullptr;
     QByteArray read_buffer_;
     QMap<QString, ResponseCallback> pending_commands_;
+    QMap<QString, ProgressCallback> progress_callbacks_;
     int next_id_ = 1;
     bool shutting_down_ = false;
 };

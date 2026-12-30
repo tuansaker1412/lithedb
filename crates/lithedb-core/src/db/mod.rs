@@ -1,9 +1,12 @@
 pub mod catalog;
 pub mod ddl;
 pub mod driver;
+mod literal;
 pub mod mysql;
 pub mod postgres;
 pub mod registry;
+pub mod rows;
 pub mod session;
 pub mod sql_text;
 pub mod sqlite;
+pub mod transfer;

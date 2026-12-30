@@ -119,7 +119,8 @@ bool BridgeClient::ensure_started()
     return true;
 }
 
-void BridgeClient::send_command(const QString& command, const QJsonArray& args, ResponseCallback callback)
+void BridgeClient::send_command(
+    const QString& command, const QJsonArray& args, ResponseCallback callback, ProgressCallback progress)
 {
     if (!ensure_started()) {
         QJsonObject errorResp;
@@ -141,9 +142,14 @@ void BridgeClient::send_command(const QString& command, const QJsonArray& args, 
         pending_commands_.insert(id, std::move(callback));
     }
 
+    if (progress) {
+        progress_callbacks_.insert(id, std::move(progress));
+    }
+
     const auto line = QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n';
     if (process_->write(line) == -1) {
         pending_commands_.remove(id);
+        progress_callbacks_.remove(id);
         QJsonObject errorResp;
         errorResp[QStringLiteral("error")] = QStringLiteral("Failed to write to bridge process");
         if (callback) {
@@ -179,6 +185,15 @@ void BridgeClient::on_ready_read()
         if (id.isEmpty()) {
             continue;
         }
+
+        const auto progress = response.value(QStringLiteral("progress"));
+        if (!progress.isUndefined()) {
+            if (const auto callback = progress_callbacks_.value(id)) {
+                callback(progress.toInteger());
+            }
+            continue;
+        }
+        progress_callbacks_.remove(id);
 
         auto it = pending_commands_.find(id);
         if (it != pending_commands_.end()) {
@@ -226,6 +241,7 @@ void BridgeClient::fail_pending_commands(const QString& error)
 
     auto pending = std::move(pending_commands_);
     pending_commands_.clear();
+    progress_callbacks_.clear();
 
     for (auto it = pending.begin(); it != pending.end(); ++it) {
         if (it.value()) {

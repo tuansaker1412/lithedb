@@ -105,7 +105,7 @@ fn slow_query_blocks_only_its_own_tab_test() {
     bridge.send(
         "table",
         "fetch-table",
-        json!(["a", "main", {"name": "t"}, 0, 100, "", true]),
+        json!(["a", "main", {"name": "t"}, 0, 100, {}]),
     );
     assert_eq!(bridge.expect("table")["data"]["columns"], json!(["id"]));
     bridge.send(
@@ -297,4 +297,63 @@ fn schema_change_can_be_stopped_test() {
         bridge.expect("tables")["data"].as_array().map(Vec::len),
         Some(1)
     );
+}
+
+#[test]
+fn table_rows_are_saved_counted_and_moved_test() {
+    let mut bridge = Bridge::start("rows");
+    bridge.query("tab", "CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+    let table = json!({"schema": "", "name": "t"});
+    let cell =
+        |column: &str, value: &str| json!({"column": column, "data_type": "", "value": value});
+    let insert = |id: &str| json!({"op": "insert", "values": [cell("id", id), cell("name", "x")]});
+    let changes = json!([insert("1"), insert("2")]);
+    bridge.send(
+        "save",
+        "save-rows",
+        json!(["a", "main", table, "s", changes]),
+    );
+    assert_eq!(bridge.expect("save")["data"], 2);
+    let changes = json!([insert("3"), insert("1")]);
+    bridge.send(
+        "bad",
+        "save-rows",
+        json!(["a", "main", table, "s", changes]),
+    );
+    let bad = bridge.expect("bad");
+    assert_eq!(bad["failed_change"], 1, "{bad}");
+
+    let query = json!({"condition": "id > 1"});
+    bridge.send(
+        "count",
+        "count-rows",
+        json!(["a", "main", table, "s", query]),
+    );
+    assert_eq!(bridge.expect("count")["data"], 1);
+    let path = bridge.dir.join("t.csv");
+    let options = json!({"path": path, "format": "csv"});
+    bridge.send(
+        "export",
+        "export-table",
+        json!(["a", "main", table, "s", {}, options]),
+    );
+    assert_eq!(bridge.expect("export")["data"], 2);
+    assert_eq!(
+        fs::read_to_string(&path).expect("file"),
+        "id,name\n1,x\n2,x\n"
+    );
+    bridge.send("preview", "preview-csv", json!([path, null]));
+    assert_eq!(bridge.expect("preview")["data"]["delimiter"], ",");
+    bridge.query("tab", "DELETE FROM t");
+    let options = json!({"path": path, "delimiter": ",", "header": true, "empty_is_null": true,
+        "mapping": [{"field": 0, "column": "id"}, {"field": 1, "column": "name"}]});
+    bridge.send(
+        "import",
+        "import-csv",
+        json!(["a", "main", table, "s", options]),
+    );
+    assert_eq!(bridge.expect("import")["data"], 2);
+    bridge.send("history", "list-history", json!(["", 50]));
+    let history = bridge.expect("history")["data"].to_string();
+    assert!(!history.contains("INSERT"), "{history}");
 }

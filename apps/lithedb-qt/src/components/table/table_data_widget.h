@@ -1,17 +1,20 @@
 #pragma once
 
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QWidget>
 
-class QCheckBox;
+class QHBoxLayout;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QProgressBar;
+class QPushButton;
 class QStandardItemModel;
 class QStackedWidget;
 class QTableView;
 class QToolButton;
 class QComboBox;
-class InlineEditDelegate;
 class ResultTableModel;
 
 class TableDataWidget : public QWidget
@@ -23,8 +26,6 @@ public:
 
     QToolButton* prev_button() const;
     QToolButton* next_button() const;
-    QLineEdit* sort_column_input() const;
-    QCheckBox* sort_direction_toggle() const;
     QTableView* grid() const;
     ResultTableModel* model() const;
     QLabel* status_label() const;
@@ -32,19 +33,28 @@ public:
     QStackedWidget* stack() const;
     QComboBox* page_size_combo() const;
 
-    // Inline editing entry points. The structure model is required to know
-    // which columns are editable and to validate edited values.
-    void set_structure_model(QStandardItemModel* structureModel);
-    void set_driver(const QString& driver);
-    void enter_edit_mode(int row);
-    void exit_edit_mode(bool save);
-    bool is_editing() const;
-    int editing_row() const;
-    // Force any open cell editor to commit its value into the model before a
-    // save/cancel reads the model state. Without this, typing in a cell and
-    // immediately clicking Save can lose the last edit.
-    void commit_current_editor();
-    /// Close open cell editor and leave inline-edit mode before model reset/delete.
+    /// Which rows are shown and in what order, in the format of the `fetch-table` command.
+    QJsonObject query() const;
+    void set_query(const QJsonObject& query);
+    /// The query of the rows on screen.
+    QJsonObject loaded_query() const;
+    bool is_filtered() const;
+    /// Remembers the query of the rows on screen.
+    void query_loaded(const QJsonObject& query);
+    /// Goes back to the query of the rows on screen, when the new one could not be used.
+    void restore_query();
+    /// Sorting and filtering by a column that is gone would fail.
+    void forget_column(const QString& column);
+
+    /// Tells the grid which columns can be edited and how.
+    void set_structure(const QStandardItemModel* structure, const QJsonArray& foreignKeys);
+    bool has_changes() const;
+    QList<int> selected_rows() const;
+    void set_saving(bool saving);
+    void set_counting(bool counting);
+    /// Shows the number of matching rows; a negative number hides it.
+    void show_count(qint64 count);
+    /// Close open cell editor before model reset/delete.
     void prepare_for_model_reset();
 
 protected:
@@ -54,47 +64,57 @@ signals:
     void reloadRequested();
     void previousPageRequested();
     void nextPageRequested();
-    void applySortRequested();
+    void queryChanged();
     void pageSizeChanged(int new_size);
-    void insertRowRequested();
-    void duplicateRowRequested();
-    void editRowRequested();
-    void deleteRowRequested();
+    void countRequested();
+    void stopCountRequested();
+    void editInFormRequested();
     void copyCellRequested();
     void copyRowJsonRequested();
     void copyRowCsvRequested();
-    void exportCsvRequested();
+    void exportRequested();
+    void importRequested();
     void openCellRequested(const QModelIndex& index);
-    void contextEditRequested();
-    void contextDuplicateRequested();
-    void contextDeleteRequested();
-    void inlineEditEnterRequested(const QModelIndex& index);
-    void inlineEditSaveRequested(int row);
-    void inlineEditCancelRequested(int row);
+    void saveRequested();
+    void stopSaveRequested();
+    /// The row a foreign key points to: {schema, table, filters}.
+    void followRequested(const QJsonObject& target);
 
 private:
-    void mark_cell_dirty(const QModelIndex& index);
-    void revert_row(int row);
-    void update_dirty_tooltips(int row);
-    void update_save_cancel_visibility();
-    bool cell_is_editable(int row, int column) const;
-    bool focus_is_cell_editor() const;
-    void close_open_editor();
+    void build_filter_row(QHBoxLayout* row);
+    void show_context_menu(const QPoint& pos);
+    void add_filter(const QString& column, const QString& name, const QString& value);
+    void add_filter_from_dialog(const QString& column);
+    void add_follow_actions(QMenu* menu, const QModelIndex& index);
+    void show_filters();
+    void show_sort();
+    void add_row(int copyFrom);
+    void delete_selected_rows();
+    void set_selected_cells(const QString& text, bool isNull);
+    void update_change_buttons();
+    QStringList column_names() const;
 
     QToolButton* prev_button_ = nullptr;
     QToolButton* next_button_ = nullptr;
-    QLineEdit* sort_column_input_ = nullptr;
-    QCheckBox* sort_direction_toggle_ = nullptr;
     QTableView* grid_ = nullptr;
     ResultTableModel* model_ = nullptr;
-    QStandardItemModel* structure_model_ = nullptr;
-    QString driver_;
     QLabel* status_label_ = nullptr;
     QProgressBar* spinner_ = nullptr;
     QStackedWidget* stack_ = nullptr;
     QComboBox* page_size_combo_ = nullptr;
-    QToolButton* save_button_ = nullptr;
-    QToolButton* cancel_button_ = nullptr;
-    InlineEditDelegate* delegate_ = nullptr;
-    int editing_row_ = -1;
+    QLineEdit* condition_edit_ = nullptr;
+    QWidget* filter_chips_ = nullptr;
+    QPushButton* count_button_ = nullptr;
+    QLabel* count_label_ = nullptr;
+    QPushButton* save_button_ = nullptr;
+    QPushButton* discard_button_ = nullptr;
+    QList<QWidget*> edit_actions_;
+
+    QJsonArray filters_;
+    QString sort_column_;
+    bool sort_descending_ = false;
+    QJsonObject loaded_query_;
+    QJsonArray foreign_keys_;
+    bool counting_ = false;
+    bool saving_ = false;
 };

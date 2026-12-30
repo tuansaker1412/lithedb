@@ -300,6 +300,11 @@ void ConnectionSidebarWidget::show_context_menu(const QPoint& pos)
         const auto objectKind = targetItem->data(RoleObject).toJsonObject().value("kind").toString();
         add(objectKind.endsWith("view") ? tr("Open View") : tr("Open Table"), SchemaAction::Open);
         add(tr("View DDL"), SchemaAction::ViewDdl);
+        menu.addSeparator();
+        add(tr("Export..."), SchemaAction::Export);
+        if (objectKind.endsWith("table")) {
+            add(tr("Import CSV..."), SchemaAction::Import);
+        }
         if (objectKind == "table") {
             menu.addSeparator();
             add(tr("Rename Table..."), SchemaAction::RenameTable);

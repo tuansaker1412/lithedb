@@ -7,13 +7,12 @@ pub(super) use sqlx::{Column, PgPool, Row, TypeInfo};
 pub(super) use tokio::sync::Mutex;
 
 pub(super) use super::driver::{
-    CellValue, ColumnInfo, ConnectionConfig, DatabaseDriver, ForeignKeyInfo, IndexInfo, QueryResult,
+    ColumnInfo, ConnectionConfig, DatabaseDriver, ForeignKeyInfo, IndexInfo, QueryResult,
 };
 pub(super) use super::session::{QueryError, QuerySession};
-pub(super) use crate::config::settings;
 
 use super::catalog::{CompletionColumn, DbObject, ObjectGroup, SchemaInfo, TableRef};
-use super::ddl::{self, quote_table, SchemaChange};
+use super::ddl::{self, SchemaChange};
 use crate::config::connection::DriverType;
 
 mod catalog;
@@ -31,26 +30,14 @@ impl PostgresDriver {
     pub fn new() -> Self {
         Self::default()
     }
-
-    fn cast_placeholder(index: usize, data_type: &str) -> String {
-        format!("CAST(${} AS {})", index, data_type.trim())
-    }
-
-    fn current_temporal_expression(value: &CellValue) -> Option<&'static str> {
-        if !value.uses_now_keyword() {
-            return None;
-        }
-        match value.temporal_kind() {
-            Some(super::driver::TemporalKind::Date) => Some("CURRENT_DATE"),
-            Some(super::driver::TemporalKind::Time) => Some("CURRENT_TIME"),
-            Some(super::driver::TemporalKind::DateTime) => Some("NOW()"),
-            None => None,
-        }
-    }
 }
 
 #[async_trait]
 impl DatabaseDriver for PostgresDriver {
+    fn driver_type(&self) -> DriverType {
+        DriverType::PostgreSQL
+    }
+
     async fn test_connection(&self, config: &ConnectionConfig) -> Result<(), String> {
         let pool = PgPoolOptions::new()
             .max_connections(1)
@@ -240,10 +227,10 @@ impl DatabaseDriver for PostgresDriver {
             .collect())
     }
 
-    async fn execute_query(&self, sql: &str) -> Result<QueryResult, String> {
+    async fn execute_limited(&self, sql: &str, max_rows: u64) -> Result<QueryResult, String> {
         let pool = self.get_pool().await?;
         let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
-        session::run_statement(&mut conn, sql, settings::max_query_rows(), None)
+        session::run_statement(&mut conn, sql, max_rows, None)
             .await
             .map_err(QueryError::into_message)
     }
@@ -260,195 +247,6 @@ impl DatabaseDriver for PostgresDriver {
         }
         let session = session::PgSession::open(Self::connect_options(&config)).await?;
         Ok(Box::new(session))
-    }
-
-    async fn fetch_table_data(
-        &self,
-        table: &TableRef,
-        offset: u64,
-        limit: u64,
-        order_by: Option<(&str, bool)>,
-    ) -> Result<QueryResult, String> {
-        let order_clause = order_by
-            .map(|(col, asc)| {
-                format!(
-                    " ORDER BY {} {}",
-                    Self::quote_ident(col),
-                    if asc { "ASC" } else { "DESC" }
-                )
-            })
-            .unwrap_or_default();
-
-        let column_names: Vec<String> = self
-            .catalog_columns(table)
-            .await?
-            .into_iter()
-            .map(|c| c.name)
-            .collect();
-
-        let select_list = if column_names.is_empty() {
-            "*".to_string()
-        } else {
-            column_names
-                .iter()
-                .map(|c| format!("{col}::text AS {col}", col = Self::quote_ident(c),))
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
-
-        let sql = format!(
-            "SELECT {} FROM {}{} LIMIT {} OFFSET {}",
-            select_list,
-            quote_table(&DriverType::PostgreSQL, table),
-            order_clause,
-            limit,
-            offset
-        );
-
-        self.execute_query(&sql).await
-    }
-
-    async fn insert_row(&self, table: &TableRef, values: &[CellValue]) -> Result<u64, String> {
-        if values.is_empty() {
-            return Err("no values to insert".to_string());
-        }
-        let pool = self.get_pool().await?;
-        let cols = values
-            .iter()
-            .map(|v| Self::quote_ident(&v.column))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut bind_index = 1;
-        let placeholders = values
-            .iter()
-            .map(|value| {
-                if let Some(expr) = Self::current_temporal_expression(value) {
-                    expr.to_string()
-                } else {
-                    let placeholder = Self::cast_placeholder(bind_index, &value.data_type);
-                    bind_index += 1;
-                    placeholder
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            quote_table(&DriverType::PostgreSQL, table),
-            cols,
-            placeholders
-        );
-        let mut query = sqlx::query(&sql);
-        for v in values {
-            if Self::current_temporal_expression(v).is_none() {
-                query = query.bind(v.value.clone());
-            }
-        }
-        let done = query.execute(&pool).await.map_err(|e| e.to_string())?;
-        Ok(done.rows_affected())
-    }
-
-    async fn update_row(
-        &self,
-        table: &TableRef,
-        changes: &[CellValue],
-        keys: &[CellValue],
-    ) -> Result<u64, String> {
-        if changes.is_empty() {
-            return Err("no changes to apply".to_string());
-        }
-        if keys.is_empty() {
-            return Err("no key to identify the row".to_string());
-        }
-        let pool = self.get_pool().await?;
-        let mut idx = 1;
-        let set_clause = changes
-            .iter()
-            .map(|c| {
-                if let Some(expr) = Self::current_temporal_expression(c) {
-                    format!("{} = {}", Self::quote_ident(&c.column), expr)
-                } else {
-                    let frag = format!(
-                        "{} = {}",
-                        Self::quote_ident(&c.column),
-                        Self::cast_placeholder(idx, &c.data_type)
-                    );
-                    idx += 1;
-                    frag
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut where_parts = Vec::new();
-        for k in keys {
-            if k.value.is_none() {
-                where_parts.push(format!("{} IS NULL", Self::quote_ident(&k.column)));
-            } else if let Some(expr) = Self::current_temporal_expression(k) {
-                where_parts.push(format!("{} = {}", Self::quote_ident(&k.column), expr));
-            } else {
-                where_parts.push(format!(
-                    "{} = {}",
-                    Self::quote_ident(&k.column),
-                    Self::cast_placeholder(idx, &k.data_type)
-                ));
-                idx += 1;
-            }
-        }
-        let sql = format!(
-            "UPDATE {} SET {} WHERE {}",
-            quote_table(&DriverType::PostgreSQL, table),
-            set_clause,
-            where_parts.join(" AND ")
-        );
-        let mut query = sqlx::query(&sql);
-        for c in changes {
-            if Self::current_temporal_expression(c).is_none() {
-                query = query.bind(c.value.clone());
-            }
-        }
-        for k in keys {
-            if k.value.is_some() && Self::current_temporal_expression(k).is_none() {
-                query = query.bind(k.value.clone());
-            }
-        }
-        let done = query.execute(&pool).await.map_err(|e| e.to_string())?;
-        Ok(done.rows_affected())
-    }
-
-    async fn delete_row(&self, table: &TableRef, keys: &[CellValue]) -> Result<u64, String> {
-        if keys.is_empty() {
-            return Err("no key to identify the row".to_string());
-        }
-        let pool = self.get_pool().await?;
-        let mut idx = 1;
-        let mut where_parts = Vec::new();
-        for k in keys {
-            if k.value.is_none() {
-                where_parts.push(format!("{} IS NULL", Self::quote_ident(&k.column)));
-            } else if let Some(expr) = Self::current_temporal_expression(k) {
-                where_parts.push(format!("{} = {}", Self::quote_ident(&k.column), expr));
-            } else {
-                where_parts.push(format!(
-                    "{} = {}",
-                    Self::quote_ident(&k.column),
-                    Self::cast_placeholder(idx, &k.data_type)
-                ));
-                idx += 1;
-            }
-        }
-        let sql = format!(
-            "DELETE FROM {} WHERE {}",
-            quote_table(&DriverType::PostgreSQL, table),
-            where_parts.join(" AND ")
-        );
-        let mut query = sqlx::query(&sql);
-        for k in keys {
-            if k.value.is_some() && Self::current_temporal_expression(k).is_none() {
-                query = query.bind(k.value.clone());
-            }
-        }
-        let done = query.execute(&pool).await.map_err(|e| e.to_string())?;
-        Ok(done.rows_affected())
     }
 
     async fn use_database(&self, database: &str) -> Result<(), String> {
@@ -506,50 +304,6 @@ impl DatabaseDriver for PostgresDriver {
 #[cfg(test)]
 mod tests {
     use super::PostgresDriver;
-
-    #[test]
-    fn cast_placeholder_uses_column_type_test() {
-        assert_eq!(
-            PostgresDriver::cast_placeholder(2, "uuid"),
-            "CAST($2 AS uuid)"
-        );
-        assert_eq!(
-            PostgresDriver::cast_placeholder(3, "timestamp with time zone"),
-            "CAST($3 AS timestamp with time zone)"
-        );
-    }
-
-    #[test]
-    fn current_temporal_expression_maps_now_keyword_test() {
-        let date_value = crate::db::driver::CellValue {
-            column: "created_on".to_string(),
-            data_type: "date".to_string(),
-            value: Some("NOW()".to_string()),
-        };
-        let time_value = crate::db::driver::CellValue {
-            column: "starts_at".to_string(),
-            data_type: "time without time zone".to_string(),
-            value: Some(" NOW() ".to_string()),
-        };
-        let timestamp_value = crate::db::driver::CellValue {
-            column: "updated_at".to_string(),
-            data_type: "timestamp with time zone".to_string(),
-            value: Some("now()".to_string()),
-        };
-
-        assert_eq!(
-            PostgresDriver::current_temporal_expression(&date_value),
-            Some("CURRENT_DATE")
-        );
-        assert_eq!(
-            PostgresDriver::current_temporal_expression(&time_value),
-            Some("CURRENT_TIME")
-        );
-        assert_eq!(
-            PostgresDriver::current_temporal_expression(&timestamp_value),
-            Some("NOW()")
-        );
-    }
 
     #[test]
     fn quote_ident_escapes_double_quote() {
