@@ -130,13 +130,12 @@ TablePageWidget* MainWindow::ensure_table_tab(const TableTarget& target)
     connect(tablePage->data_widget(), &TableDataWidget::openCellRequested, this, [this, tablePage](const QModelIndex& index) {
         open_cell_value_dialog(tablePage->data_widget()->grid(), tablePage->data_widget()->model(), index, true);
     });
-    connect(tablePage->data_widget(), &TableDataWidget::pageSizeChanged, this, [this, tablePage](int new_size) {
+    connect(tablePage->data_widget(), &TableDataWidget::pageSizeChanged, this, [this, tablePage](int) {
         if (!confirm_discard_rows(tablePage)) {
             const QSignalBlocker blocker(tablePage->data_widget()->page_size_combo());
-            tablePage->data_widget()->page_size_combo()->setCurrentText(QString::number(current_table_page_size_));
+            tablePage->data_widget()->page_size_combo()->setCurrentText(QString::number(tablePage->page_size()));
             return;
         }
-        current_table_page_size_ = new_size;
         current_table_page_ = 0;
         load_current_table_page();
     });
@@ -230,6 +229,7 @@ void MainWindow::load_table_page(TablePageWidget* page)
     const auto name = target.display_name();
     const auto number = page->current_page();
     const auto pageSize = page->data_widget()->page_size_combo()->currentText().toULongLong();
+    page->set_page_size(pageSize);
     const int load = page->begin_load();
     // Prevent commitData/closeEditor on a dying editor when the model resets.
     page->data_widget()->prepare_for_model_reset();

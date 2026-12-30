@@ -23,6 +23,10 @@ The format is intentionally lightweight and release-oriented.
 - Welcome page with the saved connections and a button for each kind of database
 - Copy menu and right-click menu for query results
 
+### Fixed
+
+- The preferences for rows per page, the question before closing a tab, and connecting at startup had no effect
+
 ## [1.1.0] - 2026-12-30
 
 ### Added

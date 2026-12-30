@@ -126,6 +126,7 @@ qt_add_executable(lithedb-qt
     src/mainwindow.cpp
     src/mainwindow.h
     src/models/connection_tree_roles.h
+    src/models/preferences.h
     src/models/query_tab_state.h
     src/models/result_table_model.cpp
     src/models/result_table_model.h

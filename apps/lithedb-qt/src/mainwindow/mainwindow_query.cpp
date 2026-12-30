@@ -8,6 +8,7 @@
 #include "../components/table/table_data_widget.h"
 #include "../components/table/table_page_widget.h"
 #include "mainwindow_shared.h"
+#include "../models/preferences.h"
 #include "../models/query_tab_state.h"
 #include "../table_model_utils.h"
 
@@ -152,7 +153,7 @@ void MainWindow::remove_query_tab_page(QWidget* page)
         if (queryTab->has_open_transaction()) {
             reasons.append(tr("Its open transaction will be rolled back."));
         }
-        if (unsaved) {
+        if (unsaved && preferences::confirm_close_tabs()) {
             reasons.append(tr("It contains SQL that is not saved to a file."));
         }
         if (!reasons.isEmpty()) {

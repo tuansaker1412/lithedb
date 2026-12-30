@@ -1,6 +1,7 @@
 #include "table_data_widget.h"
 
 #include "../../dialogs/filter_dialog.h"
+#include "../../models/preferences.h"
 #include "../../models/result_table_model.h"
 #include "../../table_model_utils.h"
 #include "../../ui_helpers.h"
@@ -243,8 +244,10 @@ QWidget* TableDataWidget::build_footer_row()
     count_button_ = lith_ui::make_flat_button(tr("Count All"), QString(), bar);
     count_button_->setToolTip(tr("Count all rows that match the filters. This can take a while on a large table."));
     page_size_combo_ = new QComboBox(bar);
-    page_size_combo_->addItems({"25", "50", "100", "200"});
-    page_size_combo_->setCurrentText("100");
+    for (const int size : lith_models::preferences::PageSizes) {
+        page_size_combo_->addItem(QString::number(size));
+    }
+    page_size_combo_->setCurrentText(QString::number(lith_models::preferences::page_size()));
     page_size_combo_->setAccessibleName(tr("Rows per page"));
     page_size_combo_->setToolTip(tr("Rows per page"));
     prev_button_ = lith_ui::make_icon_button("chevron-left", tr("Previous page"), bar);

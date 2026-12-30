@@ -212,7 +212,6 @@ private:
     QString current_database_;
     QString current_table_;
     quint64 current_table_page_ = 0;
-    quint64 current_table_page_size_ = 100;
     Qt::Edges active_resize_edges_ = Qt::Edges();
     QWidget* resize_cursor_widget_ = nullptr;
     std::vector<lith_models::QueryTabState> query_tab_states_;
@@ -224,6 +223,7 @@ private:
     int next_job_number_ = 0;
     QTimer* workspace_timer_ = nullptr;
     bool workspace_loaded_ = false;
+    bool auto_connect_done_ = false;
     QMap<QString, LoadingConnection> loading_connections_;
     QTimer* loading_animation_timer_ = nullptr;
 };

@@ -23,6 +23,8 @@
 #include <QTreeView>
 #include <QVBoxLayout>
 
+#include <utility>
+
 using namespace lith_models;
 
 namespace {
@@ -293,8 +295,11 @@ QString ConnectionSidebarWidget::shown_database(const QString& connectionId) con
 
 void ConnectionSidebarWidget::open_connection(const QString& connectionId)
 {
-    connection_id_ = connectionId;
-    if (const auto* connection = shown_connection()) {
+    const auto previous = std::exchange(connection_id_, connectionId);
+    const auto* connection = shown_connection();
+    if (!connection) {
+        connection_id_ = previous;
+    } else {
         // The window follows the current item and reports whether the connection is open.
         connection_tree_->setCurrentIndex(connection->index());
         QSettings().setValue(LastConnection, connection_id_);

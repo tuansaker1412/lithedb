@@ -11,6 +11,7 @@
 
 #include "../bridge_client.h"
 #include "../models/connection_tree_roles.h"
+#include "../models/preferences.h"
 #include "../components/welcome_widget.h"
 #include "../icons.h"
 #include "../theme.h"
@@ -33,6 +34,8 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeView>
+
+#include <utility>
 
 using namespace lith_mainwindow;
 using namespace lith_models;
@@ -161,6 +164,9 @@ void MainWindow::load_connections()
             if (connection_item(connectionId)) {
                 load_schema_for_connection(connectionId);
             }
+        }
+        if (!std::exchange(auto_connect_done_, true) && preferences::auto_connect()) {
+            sidebar_->open_connection(QSettings().value(preferences::LastConnectedKey).toString());
         }
     });
 }
@@ -416,6 +422,7 @@ void MainWindow::send_connect(const QString& connectionId, const QString& truste
                 return;
             }
             connected_connection_ids_.insert(connectionId);
+            QSettings().setValue(preferences::LastConnectedKey, connectionId);
             load_schema_for_connection(connectionId);
         }
     );

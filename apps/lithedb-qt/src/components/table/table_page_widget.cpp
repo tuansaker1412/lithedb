@@ -55,6 +55,8 @@ QString TablePageWidget::database() const { return target_.database; }
 QString TablePageWidget::table() const { return target_.table; }
 quint64 TablePageWidget::current_page() const { return current_page_; }
 void TablePageWidget::set_current_page(quint64 page) { current_page_ = page; }
+quint64 TablePageWidget::page_size() const { return page_size_; }
+void TablePageWidget::set_page_size(quint64 size) { page_size_ = size; }
 int TablePageWidget::begin_load() { return ++load_; }
 int TablePageWidget::current_load() const { return load_; }
 TableDataWidget* TablePageWidget::data_widget() const { return data_widget_; }
